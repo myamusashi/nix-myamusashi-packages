@@ -94,11 +94,6 @@ jobs:
             fi
           done
 
-          if [ -s "$RUNNER_TEMP/discard.txt" ]; then
-            echo "Some packages did not build, reverting flake.lock"
-            git checkout -- flake.lock
-          fi
-
       - name: Commit updates
         run: |
           git config user.name "github-actions[bot]"
