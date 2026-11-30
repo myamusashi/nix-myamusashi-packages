@@ -11,6 +11,7 @@
         qmlformat-rs
         lightauth
         loaf-fm
+        hyprland
         ;
 
     discoverPackages = {
@@ -45,6 +46,13 @@ in {
         qmlformatRsPkgs = qmlformat-rs.packages.${system}.default;
         lightauthPkgs = lightauth.packages.${system}.default;
         loafFmPkgs = loaf-fm.packages.${system}.default;
+        hyprlandPkgs = hyprland.packages.${system}.default.overrideAttrs (previous: {
+            patches =
+                (previous.patches or [])
+                ++ [
+                    ./0001-optimize-surface-damage.patch
+                ];
+        });
     in {
         formatter = pkgs.alejandra;
 
@@ -65,6 +73,7 @@ in {
                 qmlformat-rs = qmlformatRsPkgs;
                 lightauth = lightauthPkgs;
                 loaf-fm = loafFmPkgs;
+                hyprland = hyprlandPkgs;
             };
     };
 }

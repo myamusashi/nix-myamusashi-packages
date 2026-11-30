@@ -16,6 +16,10 @@
             url = "github:m-uvex/loaf-fm";
             inputs.nixpkgs.follows = "nixpkgs";
         };
+        hyprland = {
+            url = "github:hyprwm/Hyprland?rev=3e65cda7b0ac61ce5913f27aac25aa0850145a09";
+            inputs.nixpkgs.follows = "nixpkgs";
+        };
         mangaDesk = {
             url = "git+https://git.myamusashi.cc/myamusashi/mangaDesk";
             inputs.nixpkgs.follows = "nixpkgs";
