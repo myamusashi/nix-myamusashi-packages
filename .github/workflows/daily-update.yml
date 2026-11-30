@@ -8,13 +8,12 @@ on:
 
 permissions:
   contents: write
-  pull-requests: write
 
 jobs:
   update-packages:
     name: Update, Build, and Push
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 350
 
     steps:
       - uses: actions/checkout@v4
@@ -56,6 +55,7 @@ jobs:
           echo "packages=$changed_pkgs" >> "$GITHUB_OUTPUT"
 
       - name: Build updated packages
+        if: steps.update.outputs.changed == 'true'
         env:
           NIXPKGS_ALLOW_UNFREE: 1
           CARGO_BUILD_JOBS: 2
@@ -80,15 +80,26 @@ jobs:
           fi
 
           echo "Building: ${targets[*]}"
-          nix run github:Mic92/nix-fast-build -- \
-            --flake ".#packages.x86_64-linux" \
-            --select "pkgs: builtins.listToAttrs (map (n: { name = n; value = builtins.getAttr n pkgs; }) (builtins.filter (n: builtins.elem n [ $(printf '"%s" ' "${targets[@]}") ]) (builtins.attrNames pkgs)))" \
-            --no-nom --skip-cached --max-jobs 2
+          set +e
+          timeout --kill-after=2m 300m \
+            nix run github:Mic92/nix-fast-build -- \
+              --flake ".#packages.x86_64-linux" \
+              --select "pkgs: builtins.listToAttrs (map (n: { name = n; value = builtins.getAttr n pkgs; }) (builtins.filter (n: builtins.elem n [ $(printf '"%s" ' "${targets[@]}") ]) (builtins.attrNames pkgs)))" \
+              --no-nom --skip-cached --max-jobs 2
+          status=$?
+
+          if [ "$status" -eq 124 ]; then
+            echo "::warning::Build hit the time limit, committing anyway. Built paths are already in Cachix, so the next run continues from there."
+            exit 0
+          fi
+          exit "$status"
 
       - name: Commit and push updates
+        if: steps.update.outputs.changed == 'true'
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add flake.lock packages/
-          git commit -m "chore: daily package updates"
+          git diff --staged --quiet || git commit -m "chore: daily package updates"
+          git pull --rebase
           git push

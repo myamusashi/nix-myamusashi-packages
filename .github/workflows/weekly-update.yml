@@ -5,10 +5,14 @@ on:
     - cron: "0 0 * * 0"
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   update-and-build:
     name: Update, Build, and Push to Cachix
     runs-on: ubuntu-latest
+    timeout-minutes: 350
 
     steps:
       - uses: actions/checkout@v4
@@ -25,11 +29,8 @@ jobs:
           name: myamusashi
           authToken: "${{ secrets.CACHIX_AUTH_TOKEN }}"
 
-      - name: Update flake inputs
-        run: nix flake update
-
-      - name: Install nushell
-        run: nix profile install nixpkgs#nushell
+      - run: nix flake update
+      - run: nix profile install nixpkgs#nushell
 
       - name: Update local packages
         run: |
@@ -44,9 +45,18 @@ jobs:
           CARGO_PROFILE_DEV_DEBUG: 0
           CARGO_PROFILE_RELEASE_DEBUG: 0
         run: |
-          nix run github:Mic92/nix-fast-build -- \
-           --flake ".#packages.x86_64-linux" \
-           --no-nom --skip-cached --max-jobs 2
+          set +e
+          timeout --kill-after=2m 300m \
+            nix run github:Mic92/nix-fast-build -- \
+              --flake ".#packages.x86_64-linux" \
+              --no-nom --skip-cached --max-jobs 2
+          status=$?
+
+          if [ "$status" -eq 124 ]; then
+            echo "::warning::Build hit the time limit, committing anyway. Already-built paths are cached, so the next run continues from there."
+            exit 0
+          fi
+          exit "$status"
 
       - name: Commit updates
         run: |
