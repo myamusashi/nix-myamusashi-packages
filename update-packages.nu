@@ -104,9 +104,35 @@ def extract-field [content: string, key: string] {
     }
 }
 
+def replace-cargo-deps-hash [content: string, new_value: string] {
+    let indexed_lines = $content | lines | enumerate
+    let start_match = (
+    $indexed_lines
+    | where {|it| ($it.item =~ '^\s*cargoDeps\s*=')}
+    | get -o 0
+  )
+    if $start_match == null { return $content }
+
+    let hash_match = (
+    $indexed_lines
+    | skip ($start_match.index + 1)
+    | where {|it| ($it.item =~ '^\s*hash\s*=\s*"')}
+    | get -o 0
+  )
+    if $hash_match == null { return $content }
+
+    $content
+    | lines
+    | update $hash_match.index {|line|
+    $line | str replace -r '"[^"]*"' $"\"($new_value)\""
+  }
+    | str join "\n"
+}
+
 # Replace the quoted value on the FIRST line whose key matches `^\s*key\s*=\s*"`.
 # Only replaces the first match to avoid overwriting nested hashes (e.g. the hash
 # inside cargoDeps, or a second `hash` for a separate fetcher).
+
 def replace-quoted-field [content: string, key: string, new_value: string] {
     let anchored = ('^\s*' + $key + '\s*=\s*"')
     let escaped_value = $new_value | str replace -a '$' '$$'
@@ -595,6 +621,54 @@ def update-package [file: string] {
 
     $"($new_content)\n" | save -f $file
     print $"  ✓ updated ($file)"
+
+    if ($content | str contains "postFetch") {
+        print "  postFetch detected, tarball hash cannot match, resolving via build ..."
+        let pname = (extract-field $content "pname")
+        let placeholder = "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+        let before = (open --raw $file)
+        $"((replace-quoted-field $before "hash" $placeholder))\n" | save -f $file
+
+        let result = do -i { nix build $".#($pname).src" --no-link } | complete
+        let got = $result.stderr | parse -r 'got:\s*(?<hash>sha256-[^\s]+)'
+        if ($got | is-empty) {
+            $before | save -f $file
+            print "  ⚠ could not resolve src hash via build, keeping tarball hash"
+        } else {
+            let resolved = ($got | first).hash
+            $"((replace-quoted-field $before "hash" $resolved))\n" | save -f $file
+            print $"  ✓ src hash resolved via build: ($resolved)"
+        }
+    }
+
+    if ($content | str contains "fetchCargoVendor") {
+        if ($file | str contains "/deps/") {
+            print "  ⚠ fetchCargoVendor in deps/ is not supported yet, skipping cargoDeps hash"
+        } else {
+            print "  resolving cargoDeps hash via build ..."
+            let pname = (extract-field $content "pname")
+            let placeholder = "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+            let before = (open --raw $file)
+
+            $"((replace-cargo-deps-hash $before $placeholder))\n" | save -f $file
+            let result = do -i { nix build $".#($pname).cargoDeps" --no-link } | complete
+            let got = $result.stderr | parse -r 'got:\s*(?<hash>sha256-[^\s]+)'
+
+            if ($got | is-empty) {
+                $before | save -f $file
+                if $result.exit_code == 0 {
+                    print "  ✓ cargoDeps hash already correct"
+                } else {
+                    print "  ⚠ could not parse cargoDeps hash, showing first 20 lines:"
+                    $result.stderr | lines | first 20 | each {|line| print $"  ($line)" }
+                }
+            } else {
+                let resolved = ($got | first).hash
+                $"((replace-cargo-deps-hash $before $resolved))\n" | save -f $file
+                print $"  ✓ cargoDeps hash updated to ($resolved)"
+            }
+        }
+    }
 
     if ($content | str contains "cargoLock") and ($content | str contains "outputHashes") {
         update-cargo-lock-output-hashes $file $archive_url

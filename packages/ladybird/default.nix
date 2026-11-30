@@ -57,7 +57,7 @@
 in
     stdenv.mkDerivation (finalAttrs: {
         pname = "ladybird";
-        version = "2026.47.7";
+        version = "2026.48.2";
 
         src = fetchFromGitHub {
             owner = "LadybirdBrowser";
