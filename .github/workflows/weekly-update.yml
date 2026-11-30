@@ -16,6 +16,9 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
       - uses: cachix/install-nix-action@v31
         with:
           nix_path: nixpkgs=channel:nixos-unstable
@@ -31,7 +34,6 @@ jobs:
 
       - run: nix flake update
       - run: nix profile install nixpkgs#nushell
-
       - name: Update local packages
         run: |
           if [ -f ./update-packages.nu ]; then
@@ -42,26 +44,77 @@ jobs:
         env:
           NIXPKGS_ALLOW_UNFREE: 1
           CARGO_BUILD_JOBS: 2
-          CARGO_PROFILE_DEV_DEBUG: 0
-          CARGO_PROFILE_RELEASE_DEBUG: 0
         run: |
-          set +e
-          timeout --kill-after=2m 300m \
-            nix run github:Mic92/nix-fast-build -- \
-              --flake ".#packages.x86_64-linux" \
-              --no-nom --skip-cached --max-jobs 2
-          status=$?
+          nix eval --impure --json .#packages.x86_64-linux --apply 'builtins.attrNames' \
+            | jq -r '.[]' > "$RUNNER_TEMP/flake-packages.txt"
 
-          if [ "$status" -eq 124 ]; then
-            echo "::warning::Build hit the time limit, committing anyway. Already-built paths are cached, so the next run continues from there."
-            exit 0
+          : > "$RUNNER_TEMP/succeeded.txt"
+          : > "$RUNNER_TEMP/failed.txt"
+          : > "$RUNNER_TEMP/timed-out.txt"
+
+          deadline=$(( $(date +%s) + 300 * 60 ))
+
+          while read -r pkg; do
+            remaining=$(( deadline - $(date +%s) ))
+            if [ "$remaining" -le 0 ]; then
+              echo "$pkg" >> "$RUNNER_TEMP/timed-out.txt"
+              continue
+            fi
+
+            echo "::group::Building $pkg"
+            set +e
+            timeout --kill-after=2m "${remaining}s" \
+              nix build --impure ".#packages.x86_64-linux.$pkg" \
+                --no-link --print-build-logs --max-jobs 2
+            status=$?
+            set -e
+            echo "::endgroup::"
+
+            case "$status" in
+              0)   echo "$pkg" >> "$RUNNER_TEMP/succeeded.txt" ;;
+              124) echo "$pkg" >> "$RUNNER_TEMP/timed-out.txt" ;;
+              *)   echo "$pkg" >> "$RUNNER_TEMP/failed.txt"
+                   echo "::error title=Build failed::$pkg" ;;
+            esac
+          done < "$RUNNER_TEMP/flake-packages.txt"
+
+      - name: Discard updates that did not build
+        run: |
+          cat "$RUNNER_TEMP/failed.txt" "$RUNNER_TEMP/timed-out.txt" > "$RUNNER_TEMP/discard.txt"
+
+          git status --porcelain packages/ | awk '{print $2}' | while read -r path; do
+            pkg=$(echo "$path" | sed -E 's|^packages/([^/.]+).*|\1|')
+            if grep -Fxq "$pkg" "$RUNNER_TEMP/discard.txt"; then
+              echo "Reverting $path"
+              if git ls-files --error-unmatch "$path" >/dev/null 2>&1; then
+                git checkout -- "$path"
+              else
+                rm -rf "$path"
+              fi
+            fi
+          done
+
+          if [ -s "$RUNNER_TEMP/discard.txt" ]; then
+            echo "Some packages did not build, reverting flake.lock"
+            git checkout -- flake.lock
           fi
-          exit "$status"
 
       - name: Commit updates
         run: |
-          git config user.name "github-actions"
-          git config user.email "github-actions@github.com"
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
           git add flake.lock packages/
-          git diff --staged --quiet || git commit -m "chore: weekly flake update"
+          if git diff --staged --quiet; then
+            echo "Nothing good to commit"
+            exit 0
+          fi
+          git commit -m "chore: weekly flake update"
+          git pull --rebase
           git push
+
+      - name: Fail job if any package failed
+        run: |
+          if [ -s "$RUNNER_TEMP/failed.txt" ]; then
+            echo "Failed packages: $(tr '\n' ' ' < "$RUNNER_TEMP/failed.txt")"
+            exit 1
+          fi
