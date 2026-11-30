@@ -63,7 +63,7 @@ in
             owner = "LadybirdBrowser";
             repo = "ladybird";
             tag = finalAttrs.version;
-            hash = "sha256-LWzmolLf0JDXASaFQ79jE75Oy6r7eaAeysOEKzUCZzA=";
+            hash = "sha256-3xpknp+bvBxurXlIRtQaeV2ezf0M8xMUNaM/UpPsscw=";
             nativeBuildInputs = [gitMinimal];
             # Keep the commit shown in About Ladybird when building from an archive.
             postFetch = ''
