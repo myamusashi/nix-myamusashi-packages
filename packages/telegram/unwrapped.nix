@@ -41,14 +41,14 @@
 # - https://github.com/void-linux/void-packages/blob/master/srcpkgs/telegram-desktop/template
 stdenv.mkDerivation (finalAttrs: {
     pname = "telegram-desktop-unwrapped";
-    version = "7.4.6";
+    version = "7.4.7";
 
     src = fetchFromGitHub {
         owner = "telegramdesktop";
         repo = "tdesktop";
         rev = "v${finalAttrs.version}";
         fetchSubmodules = true;
-        hash = "sha256-3Ml8xgzzt/l3t9KRFHqYqHNt+SGw3TwXl996MYnFYAM=";
+        hash = "sha256-TCDRuWtLHaFHu6GfRvymU0kwI8JDrrQ+E7tVpZVHHVQ=";
     };
 
     cargoRoot = "Telegram/ThirdParty/twidget/rust";

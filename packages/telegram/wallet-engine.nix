@@ -10,14 +10,14 @@
 }:
 rustPlatform.buildRustPackage (finalAttrs: {
     pname = "wallet-engine";
-    version = "0.0.7-unstable-2026-10-02";
+    version = "0.0.7";
     __structuredAttrs = true;
 
     src = fetchFromGitHub {
         owner = "i582";
         repo = "wallet-engine";
-        rev = "e59e0d89d7ee90c388bf36e3334c5b276f396697";
-        hash = "sha256-729W7YCjkUCdL8Xk8BPHKdjpK6F+x1C9wnk/17TGhx4=";
+        rev = "v0.0.7";
+        hash = "sha256-oYUjzdyq5shMt/00M/d78txqDvadJS5H72cly8gJrqk=";
     };
 
     patches = [
