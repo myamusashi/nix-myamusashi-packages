@@ -36,7 +36,7 @@
 in
     rustPlatform.buildRustPackage (finalAttrs: {
         pname = "wordcraft";
-        version = "unstable-5265924f";
+        version = "unstable-4daed0b5";
 
         __structuredAttrs = true;
         strictDeps = true;
@@ -51,8 +51,8 @@ in
         src = fetchFromGitHub {
             owner = "storytold";
             repo = "wordcraft";
-            rev = "5265924f293a2d14a45c12cc173d86b366dea6e6";
-            hash = "sha256-ME3fSzk96+YcqKukF51emnrcV9KuQ6GD56QS8upC2Gg=";
+            rev = "4daed0b5adae742802b78e014bf547d26030fd5c";
+            hash = "sha256-mCVsw5yakyvYJYrEaWzPqG2p4SGQVhJTfieHiYHFYm4=";
         };
 
         doCheck = false;
@@ -143,4 +143,3 @@ in
             platforms = rustc.meta.platforms;
         };
     })
-
