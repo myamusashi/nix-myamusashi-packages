@@ -15,6 +15,7 @@
     brotli,
     cpptrace,
     dbus,
+    elfutils,
     glib,
     glslang,
     harfbuzz,
@@ -26,7 +27,6 @@
     libedit,
     libpulseaudio,
     libwebp,
-    libxml2,
     mimalloc,
     openssl,
     python3,
@@ -40,7 +40,6 @@
     rustPlatform,
     rustc,
     simdutf,
-    skia,
     nixosTests,
     nix-update-script,
     sdl3,
@@ -76,46 +75,48 @@ in
 
         cargoDeps = rustPlatform.fetchCargoVendor {
             inherit (finalAttrs) pname version src;
-            hash = "sha256-fYqoQxHodl7DJMfjp3S000CF8kFSD996LTH3dKg7Dtw=";
+            hash = "sha256-v8/n/wo1gOy9e3qBtbdrYdgiW8FOPPz1xoIpBxB4s7E=";
         };
 
-        patches = lib.optionals stdenv.hostPlatform.isLinux [
-            ./patches/ffmpeg-optional-av1-workaround.patch
+        patches = [
             ./patches/linux-native-egl.patch
         ];
 
-        postPatch =
-            ''
-                sed -i '/iconutil/d' UI/CMakeLists.txt
+        postPatch = ''
+            sed -i '/iconutil/d' UI/CMakeLists.txt
 
-                # https://github.com/LadybirdBrowser/ladybird/pull/12751
-                # New Rust releases can deprecate APIs used by this snapshot.
-                substituteInPlace Meta/CMake/rust_crate.cmake \
-                  --replace-fail 'set(RUSTC_TARGET_FLAGS -Dwarnings ' 'set(RUSTC_TARGET_FLAGS '
+            # https://github.com/LadybirdBrowser/ladybird/pull/12751
+            # New Rust releases can deprecate APIs used by this snapshot.
+            substituteInPlace Meta/CMake/rust_crate.cmake \
+              --replace-fail 'set(RUSTC_TARGET_FLAGS -Dwarnings ' 'set(RUSTC_TARGET_FLAGS '
 
-                # Use nixpkgs' FFmpeg without the suffix used by Ladybird's bundled copy.
-                substituteInPlace Meta/CMake/check_for_dependencies.cmake \
-                  --replace-fail libavcodec-ladybird libavcodec \
-                  --replace-fail libavutil-ladybird libavutil \
-                  --replace-fail libswresample-ladybird libswresample
+            # Use nixpkgs' FFmpeg without the suffix used by Ladybird's bundled copy.
+            substituteInPlace Meta/CMake/check_for_dependencies.cmake \
+              --replace-fail libavcodec-ladybird libavcodec \
+              --replace-fail libavutil-ladybird libavutil \
+              --replace-fail libswresample-ladybird libswresample
 
-                # Install the same PDF viewer assets and integration patch as the vcpkg build.
-                cp -r ${pdfjs}/share/pdf.js pdfjs
-                chmod -R u+w pdfjs
-                patch -d pdfjs -p1 < Meta/CMake/vcpkg/overlay-ports/pdfjs/0001-ladybird-embed.patch
+            # Install the same PDF viewer assets and integration patch as the vcpkg build.
+            cp -r ${pdfjs}/share/pdf.js pdfjs
+            chmod -R u+w pdfjs
+            patch -d pdfjs -p1 < Meta/CMake/vcpkg/overlay-ports/pdfjs/0001-ladybird-embed.patch
 
-                # Don't set absolute paths in RPATH
-                substituteInPlace Meta/CMake/lagom_install_options.cmake \
-                  --replace-fail "\''${CMAKE_INSTALL_BINDIR}" "bin" \
-                  --replace-fail "\''${CMAKE_INSTALL_LIBDIR}" "lib"
-            ''
-            + lib.optionalString stdenv.hostPlatform.isLinux ''
-                substituteInPlace Services/Compositor/main.cpp \
-                  --replace-fail '@NIX_NATIVE_EGL@' '${lib.getLib libGL}/lib/libEGL.so.1'
-                substituteInPlace Libraries/LibSandbox/GpuDriverPaths.cpp \
-                  --replace-fail '@NIX_DRIVER_LINK@' '${libGL.driverLink}' \
-                  --replace-fail '@NIX_STORE_DIR@' '${builtins.storeDir}'
-            '';
+            # Don't set absolute paths in RPATH
+            substituteInPlace Meta/CMake/lagom_install_options.cmake \
+              --replace-fail "\''${CMAKE_INSTALL_BINDIR}" "bin" \
+              --replace-fail "\''${CMAKE_INSTALL_LIBDIR}" "lib"
+                
+            # FFmpeg is opened with dlopen, so Nix's RPATH shrinker drops its directories.
+            substituteInPlace Libraries/LibMediaCodecs/CMakeLists.txt \
+              --replace-fail "\''${LADYBIRD_BUNDLED_AVCODEC_SONAME}" '$<TARGET_FILE:BundledFFmpeg::AVCODEC>' \
+              --replace-fail "\''${LADYBIRD_BUNDLED_LIBSWRESAMPLE_SONAME}" '$<TARGET_FILE:BundledFFmpeg::LIBSWRESAMPLE>'
+
+            substituteInPlace Services/Compositor/main.cpp \
+              --replace-fail '@NIX_NATIVE_EGL@' '${lib.getLib libGL}/lib/libEGL.so.1'
+            substituteInPlace Libraries/LibSandbox/GpuDriverPaths.cpp \
+              --replace-fail '@NIX_DRIVER_LINK@' '${libGL.driverLink}' \
+              --replace-fail '@NIX_STORE_DIR@' '${builtins.storeDir}'
+        '';
 
         preConfigure = ''
             # Use upstream's PDF.js discovery with our patched distribution.
@@ -129,101 +130,87 @@ in
             cp ${chromium-hsts-preload-list}/share/chromium-hsts-preload-list/transport_security_state_static.json build/Caches/HSTSPreload
         '';
 
-        nativeBuildInputs =
-            [
-                cargo
-                cmake
-                gitMinimal
-                ninja
-                pkg-config
-                python3
-                rustPlatform.cargoSetupHook
-                rustc
-                qt6Packages.wrapQtAppsHook
-            ]
-            ++ lib.optionals stdenv.hostPlatform.isLinux [glslang];
+        nativeBuildInputs = [
+            cargo
+            cmake
+            gitMinimal
+            ninja
+            pkg-config
+            python3
+            rustPlatform.cargoSetupHook
+            rustc
+            qt6Packages.wrapQtAppsHook
+            glslang
+        ];
 
-        buildInputs =
-            [
-                curlFull
-                brotli
-                cpptrace
-                fast-float
-                ffmpeg
-                fontconfig
-                harfbuzz
-                libavif
-                angle # libEGL
-                libGL
-                libjpeg_turbo
-                libpng
-                libpsl
-                libedit
-                libwebp
-                libxml2
-                llvmLibcHeaders
-                (mimalloc.overrideAttrs (prev: {
-                    # Ladybird uses heap APIs removed in mimalloc 3.
-                    version = "2.2.7";
-                    src = fetchFromGitHub {
-                        owner = "microsoft";
-                        repo = "mimalloc";
-                        tag = "v2.2.7";
-                        hash = "sha256-z9qMOTcGkURblZChXDGfQ58hrql52lG6EE1NQmxxuj0=";
-                    };
-                    # Upstream disables block padding to avoid inflating allocation size classes.
-                    cmakeFlags = prev.cmakeFlags ++ [(lib.cmakeBool "MI_NO_PADDING" true)];
-                }))
-                openssl
-                qt6Packages.qtbase
-                sdl3
-                simdutf
-                (skia.overrideAttrs (prev: {
-                    # Ladybird also uses Skia's color management API directly.
-                    gnFlags =
-                        prev.gnFlags
-                        ++ [
-                            "extra_cflags+=[\"-DSKCMS_DLL\"]"
-                        ];
-                }))
-                wuffs
-                woff2
-                icu78
-                simdjson
-                sqlite
-                zlib
-                zmij
-            ]
-            ++ lib.optionals stdenv.hostPlatform.isLinux [
-                dbus
-                libpulseaudio
-                glib
-                libdrm
-                qt6Packages.qtpositioning
-                qt6Packages.qtsvg
-                qt6Packages.qtwayland
-                vulkan-headers
-                vulkan-loader
-                vulkan-memory-allocator
-            ];
+        buildInputs = [
+            curlFull
+            brotli
+            cpptrace
+            fast-float
+            ffmpeg
+            fontconfig
+            harfbuzz
+            libavif
+            angle # libEGL
+            libGL
+            libjpeg_turbo
+            libpng
+            libpsl
+            libedit
+            libwebp
+            llvmLibcHeaders
+            (mimalloc.overrideAttrs (prev: {
+                # Ladybird uses heap APIs removed in mimalloc 3.
+                version = "2.2.7";
+                src = fetchFromGitHub {
+                    owner = "microsoft";
+                    repo = "mimalloc";
+                    tag = "v2.2.7";
+                    hash = "sha256-z9qMOTcGkURblZChXDGfQ58hrql52lG6EE1NQmxxuj0=";
+                };
+                # Upstream disables block padding to avoid inflating allocation size classes.
+                cmakeFlags = prev.cmakeFlags ++ [(lib.cmakeBool "MI_NO_PADDING" true)];
+            }))
+            openssl
+            qt6Packages.qtbase
+            sdl3
+            simdutf
+            wuffs
+            woff2
+            icu78
+            simdjson
+            sqlite
+            zlib
+            zmij
+            dbus
+            elfutils
+            libpulseaudio
+            glib
+            libdrm
+            qt6Packages.qtpositioning
+            qt6Packages.qtsvg
+            qt6Packages.qtwayland
+            vulkan-headers
+            vulkan-loader
+            vulkan-memory-allocator
+        ];
 
-        cmakeFlags =
-            [
-                # Disable network operations
-                "-DENABLE_NETWORK_DOWNLOADS=OFF"
-                # Nix manages updates. This also disables Sparkle on macOS.
-                (lib.cmakeBool "LADYBIRD_ENABLE_UPDATE_CHECK" false)
-                (lib.cmakeFeature "LADYBIRD_VERSION" finalAttrs.version)
-                # Ladybird requires icu 78, but without this flag the default icu
-                # from other dependencies gets picked up instead.
-                (lib.cmakeFeature "ICU_ROOT" (toString icu78.dev))
-                # Upstream defaults to -Ctarget-cpu=native for Rust, which cc-wrapper
-                # cannot strip; target a portable baseline instead.
-                (lib.cmakeBool "LADYBIRD_BASELINE_CPU_TARGET" true)
-            ]
-            ++ lib.optionals stdenv.hostPlatform.isLinux [
-                "-DCMAKE_INSTALL_LIBEXECDIR=libexec"
-            ];
+        cmakeFlags = [
+            # Disable network operations
+            "-DENABLE_NETWORK_DOWNLOADS=OFF"
+            # Nix manages updates. This also disables Sparkle on macOS.
+            (lib.cmakeBool "LADYBIRD_ENABLE_UPDATE_CHECK" false)
+            (lib.cmakeFeature "LADYBIRD_VERSION" finalAttrs.version)
+            # Ladybird requires icu 78, but without this flag the default icu
+            # from other dependencies gets picked up instead.
+            (lib.cmakeFeature "ICU_ROOT" (toString icu78.dev))
+            # Upstream defaults to -Ctarget-cpu=native for Rust, which cc-wrapper
+            # cannot strip; target a portable baseline instead.
+            (lib.cmakeBool "LADYBIRD_BASELINE_CPU_TARGET" true)
+
+            "-DCMAKE_INSTALL_LIBEXECDIR=libexec"
+        ];
 
         passthru.tests = {
             nixosTest = nixosTests.ladybird;
