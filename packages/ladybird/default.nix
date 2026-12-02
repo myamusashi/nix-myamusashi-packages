@@ -106,7 +106,7 @@ in
             substituteInPlace Meta/CMake/lagom_install_options.cmake \
               --replace-fail "\''${CMAKE_INSTALL_BINDIR}" "bin" \
               --replace-fail "\''${CMAKE_INSTALL_LIBDIR}" "lib"
-                
+          
             # FFmpeg is opened with dlopen, so Nix's RPATH shrinker drops its directories.
             substituteInPlace Libraries/LibMediaCodecs/CMakeLists.txt \
               --replace-fail "\''${LADYBIRD_BUNDLED_AVCODEC_SONAME}" '$<TARGET_FILE:BundledFFmpeg::AVCODEC>' \
@@ -173,7 +173,15 @@ in
                 # Upstream disables block padding to avoid inflating allocation size classes.
                 cmakeFlags = prev.cmakeFlags ++ [(lib.cmakeBool "MI_NO_PADDING" true)];
             }))
-            skia
+            (skia.overrideAttrs (prev: {
+                # Ladybird also uses Skia's color management API directly.
+                gnFlags =
+                    prev.gnFlags
+                    ++ [
+                        "extra_cflags+=[\"-DSKCMS_DLL\"]"
+                    ];
+                postInstall = prev.postInstall or "";
+            }))
             openssl
             qt6Packages.qtbase
             sdl3
