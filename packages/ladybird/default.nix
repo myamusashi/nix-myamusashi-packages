@@ -20,6 +20,7 @@
     glslang,
     harfbuzz,
     libdrm,
+    skia,
     libGL,
     libjpeg_turbo,
     libpng,
@@ -172,6 +173,7 @@ in
                 # Upstream disables block padding to avoid inflating allocation size classes.
                 cmakeFlags = prev.cmakeFlags ++ [(lib.cmakeBool "MI_NO_PADDING" true)];
             }))
+            skia
             openssl
             qt6Packages.qtbase
             sdl3
