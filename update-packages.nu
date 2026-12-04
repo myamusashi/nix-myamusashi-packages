@@ -1,237 +1,155 @@
 #!/usr/bin/env nu
-# update-packages.nu — refresh rev/tag + source hash for packages/*.nix
+# update-packages.nu — refresh rev/tag + hashes for everything under packages/
 #
 # Usage:
-#   nu update-packages.nu                    # update every package under packages/
-#   nu update-packages.nu csskit quickshell  # update only named packages (by filename, no .nix)
+#   nu update-packages.nu                      # update every package group under packages/
+#   nu update-packages.nu telegram ladybird    # update named groups (dir name, flat file, or any path below packages/)
+#   nu update-packages.nu telegram/tg_owt.nix  # update just that file (its group is still used for building)
+#   nu update-packages.nu telegram --build     # ... then build until it compiles, auto-fixing missing deps
 #
-# Requires:
-#   - `nix` with the `nix-command` experimental feature enabled (for `nix store prefetch-file`)
-#   - network access to api.github.com / github.com and whichever Gitea instances
-#     your packages point at
-#   - optionally $env.GITHUB_TOKEN set, to avoid GitHub API rate limits
+# Flags:
+#   -b, --build            After updating, build the package and loop: parse the build log for missing
+#                          dependencies (pkg-config / cmake / headers / commands / -l libs), resolve them to
+#                          nixpkgs attributes, add them to buildInputs / nativeBuildInputs (and to the
+#                          function arguments), and rebuild — until it succeeds, nothing new can be fixed,
+#                          or --max-attempts is hit. Build logs are saved to /tmp/update-packages-<name>.log
+#   -n, --no-update        Skip the rev/tag/version bump (still resolves hashes; combine with -b to only
+#                          test-build)
+#   -m, --max-attempts N   Max iterations for the hash-settling and build/fix loops (default 10)
+#   -r, --rehash           Force re-resolution of derived hashes (cargoHash, npmDepsHash, vendorHash, …)
+#                          even if no source changed
+#   -p, --include-pinned   Also bump sources that are normally left alone: fetchers inside
+#                          `overrideAttrs`, and pinned commit shas whose version is not `unstable-*`
 #
-# Behavior — two modes, detected from the current `version` field:
-#   **Tagged mode** — version does NOT start with `unstable-` (e.g. `"0.5.40"`):
-#      1. Fetch the latest release tag from GitHub / Gitea.
-#      2. Strip a leading `v` for the version field.
-#      3. If rev/tag uses interpolation (`"${version}"`, `"v${finalAttrs.version}"`,
-#         …), leave it alone — only version changes.  Otherwise write the raw tag.
-#      4. Prefetch the source hash from the tag archive — or, when the fetcher
-#         sets `fetchSubmodules = true`, from the git checkout with submodules.
-#   **Unstable mode** — version starts with `unstable-` (e.g. `"unstable-df91c757"`):
-#      1. Fetch the latest commit on the default branch.
-#      2. Set version to `unstable-<7-char-sha>`.
-#      3. Set rev (or tag for Gitea) to the full commit sha.
-#      4. Prefetch the source hash from the commit archive (git checkout when
-#         `fetchSubmodules = true`).
+# Requires: nix (nix-command + flakes), git (or it falls back to `nix run nixpkgs#git`), curl, tar,
+# coreutils `sort -V`. Optional: nix-locate (nix-index) gives much better dependency name resolution.
 #
-#   `cargoHash` (and `npmDepsHash`) are auto-resolved by building and parsing
-#   the mismatch error.
-#
-# Known limitations:
-#   - Tag ordering relies on the GitHub/Gitea API's default sort (by push/creation
-#     date), not semver-aware sort.
-#   - Gitea archive URLs assume the standard `/owner/repo/archive/<ref>.tar.gz`
-#     layout (true for stock Gitea/Forgejo instances).
+# How it works
+#   1. Group      Every directory under packages/ is a *group* (telegram/ = default.nix + unwrapped.nix +
+#                 tg_owt.nix + …). All .nix files of a group are processed recursively, deepest first.
+#   2. Fetchers   Each file is scanned for *every* fetcher block (fetchFromGitHub / Gitea / GitLab /
+#                 Codeberg, fetchgit, GitHub fetchurl / fetchzip), not just the first one. Each block is
+#                 bumped on its own: owner/repo/domain/url are resolved (also through `repo = pname;`,
+#                 `${version}`, `${finalAttrs.version}`), the nearest preceding `version = "…"` is its
+#                 scope, and the mode is picked automatically:
+#                   tagged    latest stable tag (semver sort, prereleases ignored unless already on one)
+#                   unstable  HEAD of the default branch  (version = unstable-<8 sha chars>)
+#                 `rev = "v${version}"`, `tag = finalAttrs.version`, literal `rev = "v1.2.3"` etc. are all
+#                 handled. A `tag = "v${version}"` in unstable mode becomes `rev = "<sha>"`.
+#                 Add `# update-packages: skip` on/above a fetcher to pin it.
+#   3. Hashes     Source hashes come from prefetching the archive (or the git checkout when
+#                 fetchSubmodules = true). Anything that can't be prefetched faithfully (postFetch, …)
+#                 gets a unique placeholder hash.  Derived hashes (cargoHash, npmDepsHash, vendorHash,
+#                 pnpmDepsHash, fetchCargoVendor/fetchNpmDeps/… `hash`, versioned fetchpatch) are reset to
+#                 unique placeholders when a file changed, and cargoLock.outputHashes is rebuilt from
+#                 Cargo.lock.
+#   4. Settle     `nix build --dry-run` lists derivations that still need building; only the
+#                 fixed-output ones (sources, vendor dirs, …) are built with --keep-going. Every
+#                 `specified/got` mismatch is applied to whichever group file contains it. Repeat until
+#                 all fixed-output derivations build — nothing is compiled during this phase, and
+#                 nested hashes (src -> cargo vendor -> …) resolve in order.
 
-def gh-headers [] {
-    let token = $env.GITHUB_TOKEN? | default ""
-    if ($token | is-empty) {
-        []
-    } else {
-        ["Authorization" $"Bearer ($token)"]
-    }
+const SRC_RE = '(?<f>fetchFromGitHub|fetchFromGitea|fetchFromGitLab|fetchFromCodeberg|fetchgit|fetchurl|fetchzip)\s*(?:rec\s*)?\{'
+const DERIVED_RE = '(?<f>fetchCargoVendor|fetchNpmDeps|fetchPnpmDeps|fetchYarnDeps|fetchDeps|fetchpatch2?|fetchDenoDeps|fetchBunDeps)\s*(?:rec\s*)?\{'
+const DERIVED_KEYS = ['cargoHash' 'npmDepsHash' 'vendorHash' 'pnpmDepsHash' 'cargoSha256']
+
+# ───────────────────────────── small helpers ─────────────────────────────
+
+# unique, syntactically valid sha256 SRI placeholder (so `specified:` identifies the field)
+def fake-hash [] {
+    let n = random int 10000000..99999999 | into string
+    let pad = 0..<35 | each {|_| "A" } | str join
+    $"sha256-($n)($pad)="
 }
 
-def gh-latest-release-tag [owner: string, repo: string] {
+def is-fake [h: string] { $h =~ '^sha256-\d{8}A{35}=$' }
 
-    # Fetch all tags and pick the highest version using semantic sort
-    # (git/refs/tags returns by push date, not version — can't trust order).
-    try {
-        let refs = (
-            http get --headers (gh-headers) $"https://api.github.com/repos/($owner)/($repo)/git/refs/tags"
-        )
-        let tags = $refs | each {|r| ($r.ref | str replace "refs/tags/" "") }
-        ($tags | str join "\n") | ^sort -V | lines | last
-    } catch {
-        # fallback: /releases/latest
-        let release = (
-            http get --headers (gh-headers) $"https://api.github.com/repos/($owner)/($repo)/releases/latest"
-        )
-        $release.tag_name
-    }
+def esc-repl [s: string] {
+    $s | str replace -a '$' '$$'
 }
 
-def gh-default-branch-sha [owner: string, repo: string] {
-    let repo_info = (
-        http get --headers (gh-headers) $"https://api.github.com/repos/($owner)/($repo)"
-    )
-    let branch = $repo_info.default_branch
-    let commit = (
-        http get --headers (gh-headers) $"https://api.github.com/repos/($owner)/($repo)/commits/($branch)"
-    )
-    $commit.sha
+def count-ch [s: string, c: string] {
+    $s | split chars | where {|x| $x == $c } | length
 }
 
-def gitea-latest-tag [domain: string, owner: string, repo: string] {
-    let tags = (http get $"https://($domain)/api/v1/repos/($owner)/($repo)/tags")
-    let names = $tags | each {|t| $t.name }
-    ($names | str join "\n") | ^sort -V | lines | last
+def save-lines [file: string, lines: list<string>] {
+    (($lines | str join "\n") + "\n") | save -f $file
 }
 
-def gitea-default-branch-sha [domain: string, owner: string, repo: string] {
-    let repo_info = (http get $"https://($domain)/api/v1/repos/($owner)/($repo)")
-    let branch = $repo_info.default_branch
-    let branch_info = (
-        http get $"https://($domain)/api/v1/repos/($owner)/($repo)/branches/($branch)"
-    )
-    $branch_info.commit.id
-}
-
-def prefetch-hash [url: string] {
-    let result = nix store prefetch-file --unpack --hash-type sha256 --json $url | from json
-    $result.hash
+def current-system [] {
+    ^nix eval --impure --raw --expr builtins.currentSystem | str trim
 }
 
 def extract-field [content: string, key: string] {
-    let pattern = ($key + '\s*=\s*"(?P<v>[^"]+)"')
+    let pattern = ('(?m)^\s*' + $key + '\s*=\s*"(?P<v>[^"]+)"')
     let matches = $content | parse -r $pattern
-    if ($matches | is-empty) {
-        null
-    } else {
-        ($matches | first).v
+    if ($matches | is-empty) { null } else { ($matches | first).v }
+}
+
+# ───────────────────────────── remote lookups ─────────────────────────────
+
+def --wrapped run-git [...args] {
+    with-env {GIT_TERMINAL_PROMPT: "0"} {
+        if (which git | is-empty) {
+            ^nix run nixpkgs#git -- ...$args | complete
+        } else {
+            ^git ...$args | complete
+        }
     }
 }
 
-def replace-cargo-deps-hash [content: string, new_value: string] {
-    let indexed_lines = $content | lines | enumerate
-    let start_match = (
-    $indexed_lines
-    | where {|it| ($it.item =~ '^\s*cargoDeps\s*=')}
-    | get -o 0
-  )
-    if $start_match == null { return $content }
-
-    let hash_match = (
-    $indexed_lines
-    | skip ($start_match.index + 1)
-    | where {|it| ($it.item =~ '^\s*hash\s*=\s*"')}
-    | get -o 0
-  )
-    if $hash_match == null { return $content }
-
-    $content
+def remote-tags [url: string] {
+    let r = (run-git ls-remote --tags --refs $url)
+    if $r.exit_code != 0 { return [] }
+    $r.stdout
     | lines
-    | update $hash_match.index {|line|
-    $line | str replace -r '"[^"]*"' $"\"($new_value)\""
-  }
-    | str join "\n"
+    | each {|l| $l | split row "\t" | get -o 1 | default "" }
+    | where {|x| $x | str starts-with "refs/tags/" }
+    | each {|x| $x | str replace "refs/tags/" "" }
 }
 
-# Replace the quoted value on the FIRST line whose key matches `^\s*key\s*=\s*"`.
-# Only replaces the first match to avoid overwriting nested hashes (e.g. the hash
-# inside cargoDeps, or a second `hash` for a separate fetcher).
-
-def replace-quoted-field [content: string, key: string, new_value: string] {
-    let anchored = ('^\s*' + $key + '\s*=\s*"')
-    let escaped_value = $new_value | str replace -a '$' '$$'
-    let lines = $content | lines
-    let match = (
-        $lines
-        | enumerate
-        | where {|it| ($it.item =~ $anchored)}
-        | first
-    )
-    if $match == null { return $content }
-    let idx = $match.index
-    $lines
-    | update $idx {|line|
-        $line | str replace -r '"[^"]*"' $"\"($escaped_value)\""
-    }
-    | str join "\n"
+def remote-head [url: string] {
+    let r = (run-git ls-remote $url HEAD)
+    if $r.exit_code != 0 { return null }
+    $r.stdout | lines | get -o 0 | default "" | split row "\t" | first | default null
 }
 
-# Replace the whole `outputHashes = { ... };` attrset (may span multiple lines)
-# with a freshly generated block built from `entries` (a list of {name, hash}).
-# Preserves the indentation of the `outputHashes` line itself and indents
-# entries one level deeper (4 extra spaces, matching this repo's style).
-def replace-output-hashes-block [content: string, entries: list<any>] {
-    let lines = $content | lines
-    let start_match = (
-        $lines
-        | enumerate
-        | where {|it| ($it.item =~ '^\s*outputHashes\s*=\s*\{')}
-        | first
-    )
-    if $start_match == null { return $content }
-    let start_idx = $start_match.index
-    let indent = (
-        $lines
-        | get $start_idx
-        | parse -r '^(?<i>\s*)outputHashes'
-        | first
-        | get i
-    )
-    # find the matching closing "};" by scanning forward for a line that is
-    # just the same indent + "};" (this repo always closes attrsets that way)
-    let close_pattern = ('^' + $indent + '\};')
-    let end_match = (
-        $lines
-        | enumerate
-        | skip ($start_idx + 1)
-        | where {|it| ($it.item =~ $close_pattern)}
-        | first
-    )
-    if $end_match == null { return $content }
-    let end_idx = $end_match.index
-
-    let entry_indent = $indent + "    "
-    let body = if ($entries | is-empty) {
-        []
+# Highest stable tag whose name is `<prefix><digit>…`. prefix == null means "optional leading v".
+def pick-latest-tag [tags: list<string>, prefix, allow_pre: bool] {
+    let rx = if $prefix == null { '^v?\d' } else { '^' + ($prefix | str escape-regex) + '\d' }
+    let cands = $tags | where {|t| $t =~ $rx }
+    let pre_rx = '(?i)(alpha|beta|[-._]?rc[-._]?\d|preview|pre-?release|nightly|snapshot|canary|(^|[-._])dev($|[-._]))'
+    let stable = if $allow_pre {
+        $cands
     } else {
-        $entries | each {|e| $"($entry_indent)\"($e.name)\" = \"($e.hash)\";" }
+        $cands | where {|t| not ($t =~ $pre_rx) }
     }
-    let new_block = [$"($indent)outputHashes = {"] | append $body | append $"($indent)};"
-
-    let before = $lines | first $start_idx
-    let after = $lines | skip ($end_idx + 1)
-    ($before | append $new_block | append $after) | str join "\n"
+    let pool = if ($stable | is-empty) { $cands } else { $stable }
+    if ($pool | is-empty) { return null }
+    ($pool | str join "\n") | ^sort -V | lines | last
 }
 
-# Parse a Cargo.lock git source string, e.g.
-#   git+https://github.com/owner/repo?rev=<sha>#<sha>
-#   git+https://github.com/owner/repo?branch=main#<sha>
-#   git+https://github.com/owner/repo?tag=v1.0.0#<sha>
-# into {url, rev}. The fragment after `#` is always the resolved commit sha,
-# so key off that rather than the query param (which varies in shape).
-def parse-git-source [source: string] {
-    let no_prefix = $source | str replace -r '^git\+' ''
-    let parts = $no_prefix | split row '#'
-    if ($parts | length) < 2 {
-        null
+def prefetch-hash [url: string, unpack: bool = true] {
+    let r = if $unpack {
+        nix store prefetch-file --unpack --hash-type sha256 --json $url | complete
     } else {
-        let rev = $parts | last
-        let url = ($parts | first) | split row '?' | first
-        {url: $url, rev: $rev}
+        nix store prefetch-file --hash-type sha256 --json $url | complete
     }
+    if $r.exit_code != 0 { return null }
+    ($r.stdout | from json).hash
 }
 
-# Prefetch a git dep and return its SRI sha256 (e.g. "sha256-...."), or null on failure.
-# `submodules = true` mirrors `fetchFromGitHub { fetchSubmodules = true; }`, which
-# hashes the git checkout with its submodules rather than a source tarball.
 def prefetch-git-hash [url: string, rev: string, submodules: bool = false] {
     try {
         mut args = ["--url" $url "--rev" $rev "--quiet"]
-        if $submodules {
-            $args = ($args | append "--fetch-submodules")
+        if $submodules { $args = ($args | append "--fetch-submodules") }
+        let result = if (which nix-prefetch-git | is-empty) {
+            ^nix run "nixpkgs#nix-prefetch-git" -- ...$args | complete
+        } else {
+            ^nix-prefetch-git ...$args | complete
         }
-        let result = nix run "nixpkgs#nix-prefetch-git" -- ...$args | complete
-        if $result.exit_code != 0 {
-            return null
-        }
-        let parsed = $result.stdout | from json
-        let base32 = $parsed.sha256
+        if $result.exit_code != 0 { return null }
+        let base32 = ($result.stdout | from json).sha256
         let sri = nix hash convert --to sri --hash-algo sha256 $base32 | str trim
         if ($sri | is-empty) { null } else { $sri }
     } catch {
@@ -239,584 +157,1252 @@ def prefetch-git-hash [url: string, rev: string, submodules: bool = false] {
     }
 }
 
-# Hash the package source the same way its fetcher will.
-#
-# `fetchFromGitHub` / `fetchFromGitea` do NOT hash the auto-generated
-# `/archive/<ref>.tar.gz`: they clone with git, strip `.git`, and normalize. For a
-# plain checkout that happens to coincide with `prefetch-file --unpack` on the
-# tarball, but with `fetchSubmodules = true` the tree additionally contains every
-# submodule checkout, so the tarball hash can never match and the build always
-# dies with "hash mismatch in fixed-output derivation". Such packages must be
-# hashed via nix-prefetch-git --fetch-submodules.
-def prefetch-src-hash [
-    content: string
-    git_url: string
-    archive_url: string
-    ref: string
+# ───────────────────────────── nix-source parsing ─────────────────────────────
+
+# value of `key = <expr>;` on a single line within lines[start..end]
+def field-in [
+    lines: list<string>
+    start: int
+    end: int
+    key: string
 ] {
-    if ($content | str contains "fetchSubmodules = true") {
-        print "  fetchSubmodules = true — hashing the git checkout with submodules"
-        prefetch-git-hash $git_url $ref true
-    } else {
-        prefetch-hash $archive_url
-    }
-}
-
-# Build a package and return the `complete` result, without failing the
-# script. Handles the same dep-file special case as the cargoHash block:
-# packages under `packages/*/deps/*.nix` aren't exposed as `.#<pname>` flake
-# outputs, so they're built via a temp expression + callPackage instead.
-def build-package [file: string, pname: string] {
-    let is_dep = $file | str contains "/deps/"
-    if $is_dep {
-        let tmp = "/tmp/update-dep.nix"
-        let root = (pwd)
-        let system = (^uname -m | str trim)
-        let system = match $system {
-            x86_64 => "x86_64-linux"
-            aarch64 => "aarch64-linux"
-            arm64 => "aarch64-linux"
-            i686 => "i686-linux"
-            _ => $"($system)-linux"
+    let pat = ('^\s*' + $key + '\s*=\s*(?<v>.+?)\s*;\s*(#.*)?$')
+    for i in $start..$end {
+        let m = $lines | get $i | parse -r $pat
+        if not ($m | is-empty) {
+            let raw = $m | first | get v
+            let quoted = ($raw =~ '^".*"$')
+            return {
+                idx: $i
+                raw: $raw
+                quoted: $quoted
+                value: (
+                    if $quoted {
+                        $raw | str replace -r '^"' '' | str replace -r '"$' ''
+                    } else {
+                        $raw
+                    }
+                )
+            }
         }
-        let nix_tpl = 'let
-  flake = builtins.getFlake __ROOT__;
-  pkgs = flake.inputs.nixpkgs.legacyPackages.__SYSTEM__;
-in
-  pkgs.callPackage (import __FILE__) {}
-'
-        let nix_src = ($nix_tpl
-            | str replace "__ROOT__" $"\"($root)\""
-            | str replace "__SYSTEM__" $system
-            | str replace "__FILE__" $"\"($file | path expand)\"")
-        $nix_src | save -f $tmp
-        (do -i { nix build --impure --no-link -f $tmp } | complete)
-    } else {
-        (do -i { nix build $".#($pname)" --no-link } | complete)
+    }
+    null
+}
+
+# Rewrite line idx as `<indent><key> = "<value>";`, keeping trailing comment.
+def set-field [
+    lines: list<string>
+    idx: int
+    key: string
+    value: string
+] {
+    let v = (esc-repl $value)
+    $lines | update $idx {|l|
+        $l | str replace -r '^(\s*)\w+(\s*=\s*).+?(\s*;\s*(?:#.*)?)$' ('${1}' + $key + '${2}"' + $v + '"${3}')
     }
 }
 
-# Resolve every git dependency in a Cargo.lock and rewrite `outputHashes`.
-# `archive_url` is the already-computed tarball URL for this package's new
-# version (same one used to prefetch the main `hash`), so we extract
-# Cargo.lock from the exact same source instead of re-fetching separately.
+# nearest `key = "value";` at or before `before` (falls back to the first one in the file)
+def scope-field [lines: list<string>, before: int, key: string] {
+    let pat = ('^\s*' + $key + '\s*=\s*"(?<v>[^"]*)"\s*;')
+    let hits = $lines | enumerate | where {|x| $x.item =~ $pat }
+    let prior = $hits | where {|x| $x.index < $before }
+    let pick = if ($prior | is-empty) {
+        $hits | get -o 0
+    } else {
+        $prior | last
+    }
+    if $pick == null { null } else {
+        {
+            idx: $pick.index
+            value: (
+                $pick.item
+                | parse -r $pat
+                | first
+                | get v
+            )
+        }
+    }
+}
+
+def resolve-expr [e: string, vars: record] {
+    mut r = $e
+    for k in [version pname] {
+        let v = $vars | get -o $k
+        if $v != null {
+            $r = (
+                $r
+                | str replace -a ('${' + $k + '}') $v
+                | str replace -a ('${finalAttrs.' + $k + '}') $v
+            )
+        }
+    }
+    $r
+}
+
+def attr-value [
+    lines: list<string>
+    s: int
+    e: int
+    key: string
+    vars: record
+    content: string
+] {
+    let f = (field-in $lines $s $e $key)
+    if $f == null { return null }
+    if $f.quoted { return (resolve-expr $f.value $vars) }
+    let ident = $f.raw | str replace -r '^(finalAttrs|self)\.' ''
+    let known = $vars | get -o $ident
+    if $known != null { return $known }
+    extract-field $content $ident
+}
+
+# Find every `<fetcher> {` … `}` block: [{start, end, f}] (line indexes, inclusive)
+def find-blocks [lines: list<string>, re: string] {
+    let n = $lines | length
+    mut out = []
+    for i in 0..<$n {
+        let m = $lines | get $i | parse -r $re
+        if ($m | is-empty) { continue }
+        let kw = $m | first | get f
+        mut depth = 0
+        mut opened = false
+        mut endl = -1
+        for j in $i..<$n {
+            let l = $lines | get $j
+            let seg = if $j == $i {
+                $l | str replace -r ('^.*?' + $kw) ''
+            } else {
+                $l
+            }
+            let o = (count-ch $seg '{')
+            let c = (count-ch $seg '}')
+            $depth = $depth + $o - $c
+            if $o > 0 { $opened = true }
+            if $opened and $depth <= 0 {
+                $endl = $j
+                break
+            }
+        }
+        if $endl >= 0 { $out = ($out | append {start: $i, end: $endl, f: $kw}) }
+    }
+    $out
+}
+
+# bracket depth at the start of every line
+def depth-profile [lines: list<string>] {
+    mut d = 0
+    mut out = []
+    for l in $lines {
+        $out = ($out | append $d)
+        $d = $d + (count-ch $l '{') + (count-ch $l '(') + (count-ch $l '[') - (count-ch $l '}') - (count-ch $l ')') - (count-ch $l ']')
+    }
+    $out
+}
+
+# is line `at` inside an `.overrideAttrs (…)` / `.overrideDerivation (…)` expression?
+def in-override [lines: list<string>, depth: list<int>, at: int] {
+    let n = $lines | length
+    for j in 0..<$at {
+        if not ($lines | get $j | str contains "override") { continue }
+        if not ($lines | get $j | $in =~ 'override(Attrs|Derivation)') { continue }
+        let d = $depth | get $j
+        mut stop = $n - 1
+        for k in ($j + 1)..<$n {
+            if ($depth | get $k) <= $d {
+                $stop = $k - 1
+                break
+            }
+        }
+        if $at <= $stop { return true }
+    }
+    false
+}
+
+# ───────────────────────────── per-block update ─────────────────────────────
+
+# returns {prefix: string|null, derived: bool}; prefix null = unknown
+def ref-affix [raw: string, quoted: bool, version] {
+    if not $quoted {
+        if $raw =~ '^(finalAttrs\.|self\.)?version$' {
+            return {prefix: "", suffix: "", derived: true}
+        }
+        return {
+            prefix: null
+            suffix: ""
+            derived: true
+            unknown: true
+        }
+    }
+    let m = $raw | parse -r '^(?<p>[^$]*)\$\{(?:finalAttrs\.)?version\}(?<s>.*)$'
+    if not ($m | is-empty) {
+        return {
+            prefix: ($m | first).p
+            suffix: ($m | first).s
+            derived: true
+        }
+    }
+    if $version != null and ($raw | str ends-with $version) {
+        return {
+            prefix: (
+                $raw
+                | str substring 0..<(($raw | str length) - ($version | str length))
+            )
+            suffix: ""
+            derived: false
+        }
+    }
+    {prefix: null, suffix: "", derived: false}
+}
+
+def block-info [lines: list<string>, b: record, content: string] {
+    let s = $b.start
+    let e = $b.end
+    let ver = (scope-field $lines $s version)
+    let pn = (scope-field $lines $s pname)
+    let vars = {
+        version: ($ver | get -o value)
+        pname: ($pn | get -o value)
+    }
+    {
+        s: $s
+        e: $e
+        ver: $ver
+        vars: $vars
+    }
+}
+
+# Update one fetcher block. Returns {lines, changed, archive_url, note}
+def process-block [
+    lines: list<string>
+    depth: list<int>
+    b: record
+    content: string
+    opts: record
+] {
+    let s = $b.start
+    let e = $b.end
+    let none = {lines: $lines, changed: false, archive_url: null}
+    let text = $lines | slice $s..$e | str join "\n"
+
+    let marker_from = if $s > 0 { $s - 1 } else { 0 }
+    if ($lines | slice $marker_from..$e | str join "\n" | str contains "update-packages: skip") {
+        print $"  - ($b.f) @ line ($s + 1): pinned by `update-packages: skip`"
+        return $none
+    }
+    if (not $opts.include_pinned) and (in-override $lines $depth $s) {
+        print $"  - ($b.f) @ line ($s + 1): inside overrideAttrs, left alone \(use --include-pinned\)"
+        return $none
+    }
+
+    let info = (block-info $lines $b $content)
+    let vars = $info.vars
+    let ver = $info.ver
+    let ver_val = $ver | get -o value
+
+    let kind = match $b.f {
+        fetchFromGitHub => "github"
+        "fetchFromGitea" | "fetchFromCodeberg" => "gitea"
+        fetchFromGitLab => "gitlab"
+        fetchgit => "git"
+        _ => "url"
+    }
+
+    # --- locate the repo -------------------------------------------------
+    mut owner: any = null
+    mut repo: any = null
+    mut git_url: any = null
+    mut domain: any = null
+    mut url_f: any = null
+    mut url_prefix: any = null
+    if $kind == "url" {
+        $url_f = (field-in $lines $s $e "url")
+        if $url_f == null {
+            print $"  - ($b.f) @ line ($s + 1): no url, skipping"
+            return $none
+        }
+        let m = $url_f.value | parse -r 'github\.com/(?<o>[^/]+)/(?<r>[^/]+)/'
+        if ($m | is-empty) {
+            print $"  - ($b.f) @ line ($s + 1): not a GitHub URL, skipping"
+            return $none
+        }
+        $owner = ($m | first).o
+        $repo = ($m | first).r
+        $git_url = $"https://github.com/($owner)/($repo)"
+        let pm = (
+            $url_f.value
+            | parse -r '(?:/download/|/tag/|/archive/refs/tags/|/archive/)(?<p>[^/$]*)\$\{(?:finalAttrs\.)?version\}'
+        )
+        $url_prefix = if ($pm | is-empty) { null } else { ($pm | first).p }
+    } else if $kind == "git" {
+        $git_url = (attr-value $lines $s $e "url" $vars $content)
+    } else {
+        $owner = (attr-value $lines $s $e "owner" $vars $content)
+        $repo = (attr-value $lines $s $e "repo" $vars $content)
+        if $kind == "gitea" {
+            $domain = (attr-value $lines $s $e "domain" $vars $content)
+            if $b.f == "fetchFromCodeberg" and $domain == null { $domain = "codeberg.org" }
+        } else if $kind == "gitlab" {
+            $domain = (
+                attr-value $lines $s $e "domain" $vars $content
+                | default "gitlab.com"
+            )
+        }
+        if ($owner == null) or ($repo == null) {
+            print $"  - ($b.f) @ line ($s + 1): could not resolve owner/repo, skipping"
+            return $none
+        }
+        $git_url = match $kind {
+            github => $"https://github.com/($owner)/($repo)"
+            _ => (
+                if $domain == null { null } else { $"https://($domain)/($owner)/($repo)" }
+            )
+        }
+    }
+    if $git_url == null {
+        print $"  - ($b.f) @ line ($s + 1): could not determine repository URL, skipping"
+        return $none
+    }
+    let label = $"($b.f) ($git_url)"
+
+    # --- ref handling ----------------------------------------------------
+    let hash_f = (
+        field-in $lines $s $e "hash"
+        | default (field-in $lines $s $e "sha256")
+        | default (field-in $lines $s $e "sha512")
+    )
+    let hash_key = if (field-in $lines $s $e "sha256") != null and (field-in $lines $s $e "hash") == null { "sha256" } else { "hash" }
+    if $hash_f == null {
+        print $"  - ($label): no hash attribute, skipping"
+        return $none
+    }
+
+    let ref_key = if $kind == "url" { null } else if (field-in $lines $s $e "tag") != null { "tag" } else if (field-in $lines $s $e "rev") != null { "rev" } else { null }
+    if $kind != "url" and $ref_key == null {
+        print $"  - ($label): no rev/tag, skipping"
+        return $none
+    }
+    let ref_f = if $ref_key == null { null } else { field-in $lines $s $e $ref_key }
+    let ref_resolved = if $ref_f != null and $ref_f.quoted { resolve-expr $ref_f.value $vars } else { null }
+    let sha_rx = '^[0-9a-f]{40}$'
+    let ref_is_sha = ($ref_resolved != null) and ($ref_resolved =~ $sha_rx)
+    let ver_unstable = ($ver_val != null) and ($ver_val | str starts-with "unstable-")
+    let ver_is_sha = ($ver_val != null) and ($ver_val =~ $sha_rx)
+
+    let commit_mode = $ver_unstable or ($ref_is_sha and ($ver_val == null or $ver_unstable)) or $ver_is_sha
+    if ($ref_is_sha or $ver_is_sha) and (not $ver_unstable) and $ver_val != null and (not $opts.include_pinned) {
+        print $"  - ($label): pinned commit with version ($ver_val), left alone \(use --include-pinned\)"
+        return $none
+    }
+    if $kind == "url" and $commit_mode and (not $opts.include_pinned) {
+        print $"  - ($label): fetchurl pinned to a commit, left alone \(use --include-pinned\)"
+        return $none
+    }
+
+    let affix = if $kind == "url" {
+        {prefix: $url_prefix, suffix: "", derived: true}
+    } else {
+        ref-affix $ref_f.value $ref_f.quoted $ver_val
+    }
+
+    mut new_ref = ""
+    mut new_version: any = null
+    if $commit_mode {
+        let sha = (remote-head $git_url)
+        if $sha == null {
+            print $"  ! ($label): could not read default-branch HEAD, skipping"
+            return $none
+        }
+        $new_ref = $sha
+        $new_version = $"unstable-(($sha | str substring 0..7))"
+        print $"  ($label): latest commit ($sha | str substring 0..7)"
+    } else {
+        let tags = (remote-tags $git_url)
+        let allow_pre = ($ver_val != null) and ($ver_val =~ '(?i)(alpha|beta|rc\d|nightly|preview|snapshot|canary|dev)')
+        let tag = (pick-latest-tag $tags $affix.prefix $allow_pre)
+        if $tag == null {
+            print $"  ! ($label): no suitable tag found, skipping"
+            return $none
+        }
+        $new_ref = $tag
+        mut v = $tag
+        let pre = $affix.prefix | default ""
+        if ($pre | is-not-empty) and ($v | str starts-with $pre) {
+            $v = ($v | str substring ($pre | str length)..)
+        } else if $affix.prefix == null {
+            $v = ($v | str replace -r '^v' '')
+        }
+        if ($affix.suffix | is-not-empty) and ($v | str ends-with $affix.suffix) {
+            $v = (
+                $v
+                | str substring 0..<(($v | str length) - ($affix.suffix | str length))
+            )
+        }
+        $new_version = $v
+        print $"  ($label): latest tag ($tag)"
+    }
+
+    # --- archive url / hash ----------------------------------------------
+    let vars_new = {
+        version: $new_version
+        pname: ($vars | get -o pname)
+    }
+    let archive_url = match $kind {
+        github => $"($git_url)/archive/($new_ref).tar.gz"
+        gitea => $"($git_url)/archive/($new_ref).tar.gz"
+        gitlab => $"($git_url)/-/archive/($new_ref)/($repo)-($new_ref).tar.gz"
+        git => null
+        _ => (resolve-expr $url_f.value $vars_new)
+    }
+    let unresolved_url = ($archive_url != null) and ($archive_url | str contains '${')
+
+    let submodules = $text | str contains "fetchSubmodules = true"
+    let needs_build_hash = (
+        $text =~ '(postFetch|forceFetchGit|fetchLFS|sparseCheckout|deepClone|leaveDotGit|rootDir)'
+    )
+    let unpack = ($b.f != "fetchurl")
+
+    mut new_hash: any = null
+    if $needs_build_hash or $unresolved_url {
+        print "  hash needs a build to resolve (postFetch/unresolved URL) — using placeholder"
+        $new_hash = (fake-hash)
+    } else if $kind == "git" or $submodules {
+        print "  hashing the git checkout (submodules / fetchgit) ..."
+        $new_hash = (prefetch-git-hash $git_url $new_ref $submodules)
+    } else {
+        print $"  hashing ($archive_url) ..."
+        $new_hash = (prefetch-hash $archive_url $unpack)
+    }
+    if $new_hash == null {
+        print $"  ! ($label): could not prefetch source hash — block left untouched"
+        return $none
+    }
+
+    # --- write back --------------------------------------------------------
+    mut out = $lines
+    mut changed = false
+
+    if $new_version != null and $ver != null and $ver.value != $new_version {
+        $out = (set-field $out $ver.idx "version" $new_version)
+        $changed = true
+    }
+    # tagged + ref derived from version (`v${version}`, `finalAttrs.version`) -> nothing to write.
+    # literal ref, or unstable mode -> write it (unstable renames tag -> rev).
+    if $ref_f != null and ($commit_mode or (not $affix.derived)) {
+        let key = if $commit_mode { "rev" } else { $ref_key }
+        if $ref_f.value != $new_ref or $key != $ref_key {
+            $out = (set-field $out $ref_f.idx $key $new_ref)
+            $changed = true
+        }
+    }
+    if $kind == "url" and $ver == null {
+        print $"  ! ($label): fetchurl without a `version` attribute — cannot bump, skipping"
+        return $none
+    }
+    if $hash_f.value != $new_hash {
+        $out = (set-field $out $hash_f.idx $hash_key $new_hash)
+        $changed = true
+    }
+    if $changed { print $"  ✓ updated ($label)" } else { print $"  ✓ ($label) already up to date" }
+    {lines: $out, changed: $changed, archive_url: $archive_url}
+}
+
+# ───────────────────────────── derived hashes ─────────────────────────────
+
+# Reset every derived hash in `lines` to a unique placeholder. Returns the new lines.
+def reset-derived [lines: list<string>] {
+    mut out = $lines
+    for key in $DERIVED_KEYS {
+        let pat = ('^\s*' + $key + '\s*=\s*"sha256-')
+        for x in ($out | enumerate | where {|x| $x.item =~ $pat }) {
+            $out = (set-field $out $x.index $key (fake-hash))
+        }
+    }
+    for b in (find-blocks $out $DERIVED_RE) {
+        let url_f = (field-in $out $b.start $b.end "url")
+        # fetchpatch only matters if its url is derived from the version
+        if ($b.f | str starts-with "fetchpatch") and ($url_f == null or not ($url_f.raw | str contains '${')) { continue }
+        let h = (field-in $out $b.start $b.end "hash")
+        if $h != null and $h.quoted {
+            $out = (set-field $out $h.idx "hash" (fake-hash))
+        }
+    }
+    $out
+}
+
+# ───────────────────────────── Cargo.lock outputHashes ─────────────────────────────
+
+def extract-output-hash-entries [content: string] {
+    let lines = $content | lines
+    let start = (
+        $lines
+        | enumerate
+        | where {|it| $it.item =~ '^\s*outputHashes\s*=\s*\{' }
+        | get -o 0
+    )
+    if $start == null { return [] }
+    let indent = (
+        $lines
+        | get $start.index
+        | parse -r '^(?<i>\s*)outputHashes'
+        | first
+        | get i
+    )
+    let close = ('^' + $indent + '\};')
+    let end = (
+        $lines
+        | enumerate
+        | skip ($start.index + 1)
+        | where {|it| $it.item =~ $close }
+        | get -o 0
+    )
+    if $end == null { return [] }
+    let body = (
+        $lines
+        | skip ($start.index + 1)
+        | first ($end.index - $start.index - 1)
+        | str join "\n"
+    )
+    $body | parse -r '"(?<name>[^"]+)"\s*=\s*"(?<hash>[^"]+)";'
+}
+
+def replace-output-hashes-block [content: string, entries: list<any>] {
+    let lines = $content | lines
+    let start = (
+        $lines
+        | enumerate
+        | where {|it| $it.item =~ '^\s*outputHashes\s*=\s*\{' }
+        | get -o 0
+    )
+    if $start == null { return $content }
+    let indent = (
+        $lines
+        | get $start.index
+        | parse -r '^(?<i>\s*)outputHashes'
+        | first
+        | get i
+    )
+    let close = ('^' + $indent + '\};')
+    let end = (
+        $lines
+        | enumerate
+        | skip ($start.index + 1)
+        | where {|it| $it.item =~ $close }
+        | get -o 0
+    )
+    if $end == null { return $content }
+    let ei = ($indent + "    ")
+    let body = $entries | each {|e| $"($ei)\"($e.name)\" = \"($e.hash)\";" }
+    let block = [$"($indent)outputHashes = {"] | append $body | append $"($indent)};"
+    (
+        $lines
+        | first $start.index
+        | append $block
+        | append ($lines | skip ($end.index + 1))
+    ) | str join "\n"
+}
+
+def parse-git-source [source: string] {
+    let parts = $source | str replace -r '^git\+' '' | split row '#'
+    if ($parts | length) < 2 { null } else {
+        {
+            url: (($parts | first) | split row '?' | first)
+            rev: ($parts | last)
+        }
+    }
+}
+
 def update-cargo-lock-output-hashes [file: string, archive_url: string] {
     print "  checking cargoLock.outputHashes ..."
-    let pname = (extract-field (open --raw $file) "pname")
-
     let tmpdir = (mktemp -d)
-    print $"  extracting source to ($tmpdir) to read Cargo.lock ..."
     let extract = (
         do -i {
             ^curl -fsSL $archive_url | ^tar -xz -C $tmpdir --strip-components=1
         }
         | complete
     )
-    if $extract.exit_code != 0 {
-        print "  ⚠ could not extract source archive, skipping outputHashes"
-        rm -rf $tmpdir
-        return
-    }
-
     let lockfile = $"($tmpdir)/Cargo.lock"
-    if not ($lockfile | path exists) {
-        print "  ⚠ no Cargo.lock found in source, skipping outputHashes"
+    if $extract.exit_code != 0 or not ($lockfile | path exists) {
+        print "  ⚠ no Cargo.lock in source archive, skipping outputHashes"
         rm -rf $tmpdir
         return
     }
-
-    # `Cargo.lock` has no extension `open` recognizes, so parse explicitly.
-    let parsed_lock = (
+    let parsed = (
         try {
             open --raw $lockfile | from toml
         } catch {
             null
         }
     )
-    if $parsed_lock == null {
-        print "  ⚠ could not parse Cargo.lock as TOML, skipping outputHashes"
-        rm -rf $tmpdir
+    rm -rf $tmpdir
+    if $parsed == null {
+        print "  ⚠ could not parse Cargo.lock, skipping outputHashes"
         return
     }
-
-    let git_packages = ($parsed_lock.package
-        | where {|p| ($p.source? | default "") | str starts-with "git+"}
+    let git_packages = ($parsed.package
+        | where {|p| (($p.source? | default "") | str starts-with "git+") }
         | each {|p|
             let parts = (parse-git-source $p.source)
-            if $parts == null { null } else {
-                { name: $"($p.name)-($p.version)", url: $parts.url, rev: $parts.rev }
-            }
+            if $parts == null { null } else { {name: $"($p.name)-($p.version)", url: $parts.url, rev: $parts.rev} }
         }
-        | where {|x| $x != null})
-
-    rm -rf $tmpdir
+        | where {|x| $x != null })
 
     if ($git_packages | is-empty) {
         print "  ✓ no git dependencies in Cargo.lock, clearing outputHashes"
-        let new_content = (replace-output-hashes-block (open --raw $file) [])
-        $"($new_content)\n" | save -f $file
+        save-lines $file (replace-output-hashes-block (open --raw $file) [] | lines)
         return
     }
-
-    # dedupe by (url, rev) — a workspace repo can supply several crates at
-    # one commit and only needs to be prefetched once
-    let unique_sources = (
+    let unique = (
         $git_packages
         | group-by {|p| $"($p.url)#($p.rev)" }
         | transpose key group
         | each {|g| $g.group | first }
     )
-
-    print $"  found ($git_packages | length) git dep\(s\) across ($unique_sources | length) unique repo/rev pair\(s\)"
-
-    mut resolved = {} # "url#rev" -> sri hash
-    mut failed = [] # list of {url, rev} that Plan B couldn't resolve
-
-    for src in $unique_sources {
-        let key = $"($src.url)#($src.rev)"
-        print $"  prefetching ($src.url) @ ($src.rev) ..."
-        let hash = (prefetch-git-hash $src.url $src.rev)
-        if $hash == null {
-            print $"  ⚠ nix-prefetch-git failed for ($src.url), will fall back to build-loop"
-            $failed = ($failed | append $src)
+    print $"  found ($git_packages | length) git dep\(s\), ($unique | length) unique repo/rev pair\(s\)"
+    mut resolved = {}
+    for src in $unique {
+        let h = (prefetch-git-hash $src.url $src.rev)
+        if $h == null {
+            print $"  ⚠ prefetch failed for ($src.url) — placeholder, settled by build"
         } else {
-            print $"  ✓ ($src.rev | str substring 0..7): ($hash)"
-            $resolved = ($resolved | insert $key $hash)
+            print $"  ✓ ($src.rev | str substring 0..7): ($h)"
+            $resolved = ($resolved | insert $"($src.url)#($src.rev)" $h)
         }
     }
-
-    # write whatever Plan B managed to resolve, with a fakeHash placeholder
-    # for anything that failed, so Plan A's build-loop has something to work with
-    let resolved_snapshot = $resolved
+    let snap = $resolved
     let entries = ($git_packages | each {|p|
-        let key = $"($p.url)#($p.rev)"
-        let hash = $resolved_snapshot | get -o $key
-        { name: $p.name, hash: ($hash | default "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=") }
+        {name: $p.name, hash: ($snap | get -o $"($p.url)#($p.rev)" | default (fake-hash))}
     })
-
-    let new_content = (replace-output-hashes-block (open --raw $file) $entries)
-    $"($new_content)\n" | save -f $file
-
-    if ($failed | is-empty) {
-        print "  ✓ outputHashes fully resolved via nix-prefetch-git"
-        return
-    }
-
-    # --- Plan A fallback: build-loop for whichever entries Plan B couldn't resolve ---
-    print $"  falling back to build-loop for ($failed | length) unresolved dep\(s\)"
-    mut attempts = 0
-    let max_attempts = (($git_packages | length) + 2) # 1 rebuild per remaining fake hash, plus slack
-
-    while $attempts < $max_attempts {
-        $attempts = $attempts + 1
-        let result = (build-package $file $pname)
-        if $result.exit_code == 0 {
-            print "  ✓ outputHashes resolved via build-loop"
-            return
-        }
-        let stderr = $result.stderr | str trim
-
-        # case 1: a key is entirely missing from outputHashes (shouldn't happen
-        # here since we always seed every known crate, but handled for safety)
-        let missing_match = (
-            $stderr
-            | parse -r 'No hash was found while vendoring the git dependency (?<k>[^\s]+)'
-        )
-        if not ($missing_match | is-empty) {
-            let missing_key = ($missing_match | first).k
-            print $"  ⚠ missing outputHashes entry for ($missing_key), adding placeholder"
-            let cur = (open --raw $file)
-            let cur = (
-                replace-output-hashes-block $cur (
-                    (extract-output-hash-entries $cur)
-                    | append { name: $missing_key, hash: "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=" }
-                )
-            )
-            $"($cur)\n" | save -f $file
-            continue
-        }
-
-        # case 2: a fixed-output hash mismatch — fill the first remaining
-        # fakeHash-looking entry with the `got:` hash from this error
-        let got_match = $stderr | parse -r 'got:\s*(?<g>sha256-[^\s]+)'
-        if ($got_match | is-empty) {
-            print '  ⚠ could not parse outputHashes mismatch from build output, showing first 20 lines:'
-            $stderr | lines | first 20 | each {|l| print $"  ($l)" }
-            return
-        }
-        let got_hash = ($got_match | first).g
-        let cur = (open --raw $file)
-        let cur_entries = (extract-output-hash-entries $cur)
-        let placeholder_idx = (
-            $cur_entries
-            | enumerate
-            | where {|it| $it.item.hash == "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}
-            | first
-        )
-        if $placeholder_idx == null {
-            print "  ⚠ build still failing but no placeholder entries left to fill, giving up"
-            return
-        }
-        let new_entries = (
-            $cur_entries
-            | update $placeholder_idx.index {|e| {name: $e.name, hash: $got_hash} }
-        )
-        print $"  ✓ ($placeholder_idx.item.name): ($got_hash)"
-        let cur = (replace-output-hashes-block $cur $new_entries)
-        $"($cur)\n" | save -f $file
-    }
-
-    print "  ⚠ gave up on outputHashes after too many build-loop attempts"
+    save-lines $file (replace-output-hashes-block (open --raw $file) $entries | lines)
 }
 
-# Re-read the current `outputHashes = { "name" = "hash"; ... };` block as a
-# list of {name, hash} records — used by the build-loop fallback to keep
-# editing the same in-progress block across iterations. Scoped to only the
-# lines between the outputHashes brace and its matching close, so it can't
-# pick up unrelated quoted key/value lines elsewhere in the file.
-def extract-output-hash-entries [content: string] {
-    let lines = $content | lines
-    let start_match = (
-        $lines
-        | enumerate
-        | where {|it| ($it.item =~ '^\s*outputHashes\s*=\s*\{')}
-        | first
-    )
-    if $start_match == null { return [] }
-    let start_idx = $start_match.index
-    let indent = (
-        $lines
-        | get $start_idx
-        | parse -r '^(?<i>\s*)outputHashes'
-        | first
-        | get i
-    )
-    let close_pattern = ('^' + $indent + '\};')
-    let end_match = (
-        $lines
-        | enumerate
-        | skip ($start_idx + 1)
-        | where {|it| ($it.item =~ $close_pattern)}
-        | first
-    )
-    if $end_match == null { return [] }
-    let end_idx = $end_match.index
-    let inner_count = ($end_idx - $start_idx - 1)
-    let body = (
-        $lines
-        | skip ($start_idx + 1)
-        | first $inner_count
-        | str join "\n"
-    )
-    ($body | parse -r '"(?<name>[^"]+)"\s*=\s*"(?<hash>[^"]+)";')
-}
+# ───────────────────────────── npm lockfile ─────────────────────────────
 
-def update-package [file: string] {
+def refresh-npm-lock [file: string, archive_url: string] {
+    let dir = $file | path dirname
+    let existing = (
+        ["package-lock.json" "npm-shrinkwrap.json"]
+        | each {|n| $"($dir)/($n)" }
+        | where {|p| $p | path exists }
+    )
     let content = (open --raw $file)
-
-    let is_github = $content | str contains "fetchFromGitHub"
-    let is_gitea = $content | str contains "fetchFromGitea"
-
-    if (not $is_github) and (not $is_gitea) {
-        print $"  - skip: no fetchFromGitHub/fetchFromGitea found"
-        return
-    }
-
-    let owner = (extract-field $content "owner")
-    mut repo = (extract-field $content "repo")
-
-    # resolve bare-variable repo = pname; (e.g. 9router.nix, neovide.nix)
-    if $repo == null {
-        let repo_line = (
-            $content
-            | lines
-            | where ($it | str contains "repo =")
-            | first
-        )
-        if ($repo_line | str contains "repo = pname;") {
-            $repo = (extract-field $content "pname")
+    if ($existing | is-empty) and not ($content | str contains "package-lock.json") { return }
+    print "  refreshing package-lock.json ..."
+    let tmpdir = (mktemp -d)
+    let ex = (
+        do -i {
+            ^curl -fsSL $archive_url | ^tar -xz -C $tmpdir --strip-components=1
         }
-    }
-
-    if ($owner == null) or ($repo == null) {
-        print $"  ! could not find owner/repo, skipping"
-        return
-    }
-
-    let version_value = (extract-field $content "version")
-    let is_tagged = ($version_value != null) and (not ($version_value | str starts-with "unstable-"))
-
-    mut new_version = ""
-    mut archive_ref = "" # ref/tag used in the archive URL (full sha or tag name)
-    mut rev_key = ""
-    mut archive_base = ""
-    mut git_base = ""
-    mut should_update_rev = true
-    mut file_rev = "" # value to write into rev/tag (full sha or tag name)
-    mut domain = ""
-
-    if $is_github {
-        $rev_key = "rev"
-        $archive_base = $"https://github.com/($owner)/($repo)/archive"
-        $git_base = $"https://github.com/($owner)/($repo)"
-    } else {
-        $rev_key = "tag"
-        $domain = (extract-field $content "domain")
-        if $domain == null {
-            print $"  ! could not find domain for Gitea fetch, skipping"
-            return
-        }
-        $archive_base = $"https://($domain)/($owner)/($repo)/archive"
-        $git_base = $"https://($domain)/($owner)/($repo)"
-    }
-
-    if $is_tagged {
-
-        # --- tagged mode: fetch latest release tag ---
-        let tag = if $is_github {
-            (gh-latest-release-tag $owner $repo)
-        } else {
-            (gitea-latest-tag $domain $owner $repo)
-        }
-        print $"  latest tag: ($tag)"
-        $new_version = ($tag | str replace -r '^v' '')
-        $archive_ref = $tag
-        let current_rev = (extract-field $content $rev_key)
-        # any interpolation (`${version}`, `v${finalAttrs.version}`, …) means the
-        # ref is derived from the version field, so only `version` needs writing
-        if ($current_rev != null) and ($current_rev | str contains '${') {
-            $should_update_rev = false
-        } else {
-            $file_rev = $tag
-        }
-    } else {
-        # --- unstable mode: fetch latest commit on default branch ---
-        let sha = if $is_github {
-            (gh-default-branch-sha $owner $repo)
-        } else {
-            (gitea-default-branch-sha $domain $owner $repo)
-        }
-        let short = $sha | str substring 0..7
-        print $"  latest commit: ($short)"
-        $new_version = $"unstable-($short)"
-        $archive_ref = $sha
-        $file_rev = $sha
-    }
-
-    let archive_url = $"($archive_base)/($archive_ref).tar.gz"
-    print $"  hashing ($archive_url) ..."
-    let new_hash = (prefetch-src-hash $content $git_base $archive_url $archive_ref)
-    if $new_hash == null {
-        print $"  ! could not prefetch source hash — leaving ($file) untouched"
-        return
-    }
-    print $"  hash: ($new_hash)"
-
-    mut new_content = $content
-    $new_content = (replace-quoted-field $new_content "version" $new_version)
-    if $should_update_rev {
-        $new_content = (replace-quoted-field $new_content $rev_key $file_rev)
-    }
-    $new_content = (replace-quoted-field $new_content "hash" $new_hash)
-
-    $"($new_content)\n" | save -f $file
-    print $"  ✓ updated ($file)"
-
-    if ($content | str contains "postFetch") {
-        print "  postFetch detected, tarball hash cannot match, resolving via build ..."
-        let pname = (extract-field $content "pname")
-        let placeholder = "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
-        let before = (open --raw $file)
-        $"((replace-quoted-field $before "hash" $placeholder))\n" | save -f $file
-
-        let result = do -i { nix build $".#($pname).src" --no-link } | complete
-        let got = $result.stderr | parse -r 'got:\s*(?<hash>sha256-[^\s]+)'
-        if ($got | is-empty) {
-            $before | save -f $file
-            print "  ⚠ could not resolve src hash via build, keeping tarball hash"
-        } else {
-            let resolved = ($got | first).hash
-            $"((replace-quoted-field $before "hash" $resolved))\n" | save -f $file
-            print $"  ✓ src hash resolved via build: ($resolved)"
-        }
-    }
-
-    if ($content | str contains "fetchCargoVendor") {
-        if ($file | str contains "/deps/") {
-            print "  ⚠ fetchCargoVendor in deps/ is not supported yet, skipping cargoDeps hash"
-        } else {
-            print "  resolving cargoDeps hash via build ..."
-            let pname = (extract-field $content "pname")
-            let placeholder = "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
-            let before = (open --raw $file)
-
-            $"((replace-cargo-deps-hash $before $placeholder))\n" | save -f $file
-            let result = do -i { nix build $".#($pname).cargoDeps" --no-link } | complete
-            let got = $result.stderr | parse -r 'got:\s*(?<hash>sha256-[^\s]+)'
-
-            if ($got | is-empty) {
-                $before | save -f $file
-                if $result.exit_code == 0 {
-                    print "  ✓ cargoDeps hash already correct"
-                } else {
-                    print "  ⚠ could not parse cargoDeps hash, showing first 20 lines:"
-                    $result.stderr | lines | first 20 | each {|line| print $"  ($line)" }
-                }
-            } else {
-                let resolved = ($got | first).hash
-                $"((replace-cargo-deps-hash $before $resolved))\n" | save -f $file
-                print $"  ✓ cargoDeps hash updated to ($resolved)"
-            }
-        }
-    }
-
-    if ($content | str contains "cargoLock") and ($content | str contains "outputHashes") {
-        update-cargo-lock-output-hashes $file $archive_url
-    }
-
-    if ($content | str contains "cargoHash") {
-        print $"  checking cargoHash ..."
-        let pname = (extract-field $content "pname")
-        let result = (build-package $file $pname)
-        if $result.exit_code == 0 {
-            print $"  ✓ cargoHash already correct"
-        } else {
-            let stderr = $result.stderr | str trim
-            let cargo_match = $stderr | parse -r 'got:\s*sha256-(?<g>[^\s]+)'
-            let expected = if not ($cargo_match | is-empty) { $"sha256-($cargo_match | first | get g)" } else { null }
-            if $expected != null {
-                let new_content = (open --raw $file)
-                let new_content = ((replace-quoted-field
-                    $new_content
-                    "cargoHash"
-                    $expected
-                ))
-                $"($new_content)\n" | save -f $file
-                print $"  ✓ cargoHash updated to ($expected)"
-            } else {
-                print '  ⚠ could not parse cargoHash from build output, showing first 20 lines:'
-                $stderr | lines | first 20 | each {|l| print $"  ($l)" }
-            }
-        }
-    }
-
-    if ($content | str contains "npmDepsHash") {
-        print $"  checking npmDepsHash ..."
-        let pname = (extract-field $content "pname")
-        let pkg_dest = $"packages/($pname)/package-lock.json"
-        let existing_lockfiles = ([
-            $"packages/($pname)/package-lock.json",
-            $"packages/($pname)/npm-shrinkwrap.json",
-        ] | where {|path| ($path | path exists) })
-        mut lockfile = if ($existing_lockfiles | is-empty) {
-            null
-        } else {
-            $existing_lockfiles | first
-        }
-
-        let tmpdir = (mktemp -d)
-        print $"  extracting source to ($tmpdir) ..."
-        ^curl -fsSL $archive_url | ^tar -xz -C $tmpdir --strip-components=1
-        let source_lockfiles = ([
-            $"($tmpdir)/package-lock.json",
-            $"($tmpdir)/npm-shrinkwrap.json",
-        ] | where {|path| ($path | path exists) })
-        let source_lockfile = if ($source_lockfiles | is-empty) {
-            null
-        } else {
-            $source_lockfiles | first
-        }
-
-        if $source_lockfile != null {
-            $lockfile = $pkg_dest
-            mkdir ($lockfile | path dirname)
-            cp $source_lockfile $lockfile
-            print "  refreshed package lockfile from source"
-        } else {
-            let package_json = $"($tmpdir)/package.json"
-            if ($package_json | path exists) {
-                print "  no lockfile in source, generating one with npm install --package-lock-only ..."
-                let install_result = (^npm --prefix $tmpdir install --package-lock-only | complete)
-                let generated = $"($tmpdir)/package-lock.json"
-                if $install_result.exit_code == 0 and ($generated | path exists) {
-                    $lockfile = $pkg_dest
-                    mkdir ($lockfile | path dirname)
-                    cp $generated $lockfile
-                    print "  generated and refreshed package-lock.json"
-                } else {
-                    print $"  ⚠ npm install did not produce a lockfile: ($install_result.stderr | str trim)"
-                    rm -rf $tmpdir
-                    return
-                }
-            } else {
-                print "  ⚠ no package.json in source, skipping npmDepsHash"
-                rm -rf $tmpdir
-                return
-            }
-        }
-
-        let current_content = (open --raw $file)
-        let placeholder = "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
-        let placeholder_content = (replace-quoted-field $current_content "npmDepsHash" $placeholder)
-        $"($placeholder_content)\n" | save -f $file
-        let build_result = (build-package $file $pname)
-        let hash_matches = $build_result.stderr | parse -r 'got:\s*(?<hash>sha256-[^\s]+)'
-        if not ($hash_matches | is-empty) {
-            let expected = ($hash_matches | first).hash
-            let new_content = (open --raw $file)
-            let new_content = ((replace-quoted-field
-                $new_content
-                "npmDepsHash"
-                $expected
-            ))
-            $"($new_content)\n" | save -f $file
-            print $"  ✓ npmDepsHash updated to ($expected)"
-        } else {
-            $"($current_content)\n" | save -f $file
-            if $build_result.exit_code == 0 {
-                print "  ✓ npmDepsHash already correct"
-            } else {
-                print '  ⚠ could not parse npmDepsHash from build output, showing first 20 lines:'
-                $build_result.stderr | lines | first 20 | each {|line| print $"  ($line)" }
-            }
-        }
+        | complete
+    )
+    if $ex.exit_code != 0 {
+        print "  ⚠ could not download source for lockfile"
         rm -rf $tmpdir
+        return
+    }
+    let dest = $"($dir)/package-lock.json"
+    let src_lock = (
+        ["package-lock.json" "npm-shrinkwrap.json"]
+        | each {|n| $"($tmpdir)/($n)" }
+        | where {|p| $p | path exists }
+        | get -o 0
+    )
+    if $src_lock != null {
+        cp $src_lock $dest
+        print "  ✓ lockfile copied from source"
+    } else if ($"($tmpdir)/package.json" | path exists) {
+        let r = (^npm --prefix $tmpdir install --package-lock-only | complete)
+        if $r.exit_code == 0 and ($"($tmpdir)/package-lock.json" | path exists) {
+            cp $"($tmpdir)/package-lock.json" $dest
+            print "  ✓ lockfile generated with npm"
+        } else {
+            print $"  ⚠ npm could not generate a lockfile: ($r.stderr | str trim)"
+        }
+    }
+    rm -rf $tmpdir
+    # new, untracked files are invisible to flake evaluation in a git tree
+    if ($dest | path exists) {
+        do -i { ^git add -N $dest } | ignore
     }
 }
 
-def main [...names: string] {
-    let pkg_dir = "packages"
-    let files = if ($names | is-empty) {
-        # Recursively collect every .nix file under packages/, including deps/
-        (^find $pkg_dir -name "*.nix" -type f | lines | sort)
+# ───────────────────────────── file update ─────────────────────────────
+
+def update-file [file: string, opts: record] {
+    let content = (open --raw $file)
+    mut lines = $content | lines
+    let blocks = (find-blocks $lines $SRC_RE)
+    mut changed = false
+    mut main_url: any = null
+
+    if ($blocks | is-empty) {
+        print "  - no fetcher blocks"
+    } else {
+        let depth = (depth-profile $lines)
+        for b in $blocks {
+            let r = (process-block $lines $depth $b $content $opts)
+            $lines = $r.lines
+            if $r.changed { $changed = true }
+            if $main_url == null and $r.archive_url != null and (not ($r.archive_url | str contains '${')) {
+                $main_url = $r.archive_url
+            }
+        }
+    }
+
+    if $changed or $opts.rehash {
+        let reset = (reset-derived $lines)
+        if $reset != $lines { print "  derived hashes reset (resolved by the settle phase)" }
+        $lines = $reset
+    }
+    save-lines $file $lines
+
+    if ($changed or $opts.rehash) and $main_url != null {
+        let text = (open --raw $file)
+        if ($text | str contains "cargoLock") and ($text | str contains "outputHashes") {
+            update-cargo-lock-output-hashes $file $main_url
+        }
+        if ($text | str contains "npmDepsHash") { refresh-npm-lock $file $main_url }
+    }
+    $changed
+}
+
+# ───────────────────────────── groups / targets ─────────────────────────────
+
+def file-sort-key [f: string] {
+    let depth = $f | path split | length
+    ($depth * -10) + (if ($f | str ends-with "default.nix") { 5 } else { 0 })
+}
+
+# A group is one top-level package: {name, attr, files, all}
+def discover-groups [names: list<string>] {
+    let pkg = "packages"
+    let top = (
+        ls $pkg
+        | get name
+        | each {|p| $p | path basename }
+        | sort
+    )
+    let all_of = {|g|
+        let p = $"($pkg)/($g)"
+        if ($p | path type) == "dir" {
+            ^find $p -name "*.nix" -type f | lines | sort-by {|f| file-sort-key $f }
+        } else {
+            [$p]
+        }
+    }
+    let wanted = if ($names | is-empty) {
+        $top | each {|t| {top: $t, only: null} }
     } else {
         $names | each {|n|
-            if ($"($pkg_dir)/($n)" | path exists) {
-                # path under packages/ (e.g. Qcm/deps/qr-code-generator.nix)
-                $"($pkg_dir)/($n)"
-            } else if ($"($pkg_dir)/($n).nix" | path exists) {
-                # flat name without dir (e.g. csskit)
-                $"($pkg_dir)/($n).nix"
-            } else if ($n | path exists) {
-                # full path given
-                $n
+            let rel = $n | str replace -r '^(\./)?packages/' '' | str replace -r '/$' ''
+            let first = $rel | split row "/" | first
+            let t = if ($top | any {|x| $x == $first }) { $first } else if ($top | any {|x| $x == $"($first).nix" }) { $"($first).nix" } else { null }
+            if $t == null {
+                print $"==> ($n) — not found under packages/, skipping"
+                null
             } else {
-                # package dir (e.g. csskit or Qcm/deps/qr-code-generator)
-                $"($pkg_dir)/($n)/default.nix"
+                let is_sub = $rel | str contains "/"
+                let only = if $is_sub {
+                    let cands = [$"packages/($rel)" $"packages/($rel).nix" $"packages/($rel)/default.nix"]
+                    $cands | where {|c| $c | path exists } | get -o 0
+                } else { null }
+                {top: $t, only: $only}
             }
+        } | where {|x| $x != null }
+    }
+    $wanted | each {|w|
+        let all = (do $all_of $w.top)
+        let has_default = $"($pkg)/($w.top)/default.nix" | path exists
+        {
+            name: ($w.top | str replace -r '\.nix$' '')
+            attr: (if $has_default { $w.top } else { null })
+            all: $all
+            files: (if $w.only != null { [$w.only] } else { $all })
         }
     }
+}
 
-    for file in $files {
-        if not ($file | path exists) {
-            print $"==> ($file) — not found, skipping"
-            continue
+def target-expr [file: string] {
+    let tpl = 'let
+  flake = builtins.getFlake "__ROOT__";
+  pkgs = flake.inputs.nixpkgs.legacyPackages.__SYSTEM__;
+in
+  pkgs.callPackage (import "__FILE__") {}
+'
+    $tpl | str replace "__ROOT__" (pwd) | str replace "__SYSTEM__" (current-system) | str replace "__FILE__" ($file | path expand)
+}
+
+# nix installable args for a group, e.g. [".#telegram"] or ["--impure" "-f" "/tmp/x.nix"]
+def target-args [g: record] {
+    if $g.attr != null {
+        [$".#($g.attr)"]
+    } else {
+        let tmp = (mktemp --suffix .nix)
+        target-expr ($g.all | first) | save -f $tmp
+        ["--impure" "-f" $tmp]
+    }
+}
+
+# ───────────────────────────── settle fixed-output hashes ─────────────────────────────
+
+def parse-mismatches [stderr: string] {
+    $stderr | parse -r '(?:specified|wanted):\s*(?<spec>sha256-[A-Za-z0-9+/=]+)\s+got:\s*(?<got>sha256-[A-Za-z0-9+/=]+)' | uniq
+}
+
+def list-fods [dry_stderr: string] {
+    let drvs = (
+        $dry_stderr
+        | parse -r '(?m)^\s+(?<d>/\S+\.drv)\s*$'
+        | get d
+        | uniq
+    )
+    if ($drvs | is-empty) { return [] }
+    let r = (^nix derivation show ...$drvs | complete)
+    if $r.exit_code != 0 { return [] }
+    let j = $r.stdout | from json
+    let ds = $j | get -o derivations | default $j
+    $ds
+    | transpose path d
+    | where {|x|
+        let o = $x.d.outputs? | default {} | get -o out
+        ($o != null) and ((($o | get -o hash) != null) or (($o | get -o hashAlgo) != null))
+    }
+    | get path
+    | each {|p| if ($p | str starts-with "/") { $p } else { $"/nix/store/($p)" } }
+}
+
+# apply "specified -> got" replacements to whichever group file holds the old hash
+def apply-mismatches [g: record, ms: list<any>] {
+    mut applied = 0
+    for m in $ms {
+        mut hit = false
+        for f in $g.all {
+            let text = (open --raw $f)
+            if ($text | str contains $m.spec) {
+                $"(($text | str replace -a $m.spec $m.got))" | save -f $f
+                print $"  ✓ ($f): ($m.got)"
+                $hit = true
+                $applied = $applied + 1
+            }
         }
-        print $"==> ($file)"
-        try {
-            update-package $file
-        } catch {|err|
-            print -e $"  ! failed: ($err.msg)"
+        if not $hit { print $"  ⚠ ($m.spec) not found in any group file — hash lives outside packages/" }
+    }
+    $applied
+}
+
+# add a placeholder entry when eval says `No hash was found while vendoring the git dependency X`
+def fix-missing-output-hash [g: record, stderr: string] {
+    let m = (
+        $stderr
+        | parse -r 'No hash was found while vendoring the git dependency (?<k>[^\s.]+(?:-[^\s.]+)*[^\s]*)'
+    )
+    if ($m | is-empty) { return false }
+    let key = (
+        $m
+        | first
+        | get k
+        | str replace -r '[.,;:]$' ''
+    )
+    for f in $g.all {
+        let text = (open --raw $f)
+        if $text =~ '(?m)^\s*outputHashes\s*=\s*\{' {
+            let entries = extract-output-hash-entries $text | append {name: $key, hash: (fake-hash)}
+            save-lines $f (replace-output-hashes-block $text $entries | lines)
+            print $"  ⚠ outputHashes was missing ($key) — placeholder added to ($f)"
+            return true
         }
+    }
+    false
+}
+
+def settle-fods [g: record, opts: record] {
+    print "  settling fixed-output hashes ..."
+    for i in 1..$opts.max_attempts {
+        let t = (target-args $g)
+        let dry = (^nix build ...$t --dry-run --no-link | complete)
+        if $dry.exit_code != 0 {
+            if (fix-missing-output-hash $g $dry.stderr) { continue }
+            print "  ⚠ evaluation failed, cannot settle hashes:"
+            $dry.stderr | lines | last 15 | each {|l| print $"    ($l)" }
+            return false
+        }
+        let fods = (list-fods $dry.stderr)
+        if ($fods | is-empty) {
+            print "  ✓ all fixed-output derivations are available"
+            return true
+        }
+        print $"  attempt ($i): building ($fods | length) fixed-output derivation\(s\) ..."
+        let r = (
+            ^nix build --no-link --keep-going ...($fods | each {|d| $"($d)^out" })
+            | complete
+        )
+        if $r.exit_code == 0 { continue }
+        let ms = (parse-mismatches $r.stderr)
+        if ($ms | is-empty) {
+            print "  ⚠ fixed-output build failed without a hash mismatch (network / 404 / bad URL?):"
+            $r.stderr | lines | last 15 | each {|l| print $"    ($l)" }
+            return false
+        }
+        if (apply-mismatches $g $ms) == 0 { return false }
+    }
+    print "  ⚠ gave up settling hashes (max attempts)"
+    false
+}
+
+# ───────────────────────────── build + missing-dependency fixer ─────────────────────────────
+
+def existing-attrs [attrs: list<string>] {
+    if ($attrs | is-empty) { return [] }
+    let list = $attrs | each {|a| '"' + $a + '"' } | str join " "
+    let expr = (
+        'let flake = builtins.getFlake "' + (pwd) + '"; pkgs = flake.inputs.nixpkgs.legacyPackages.' + (current-system) + '; in map (a: (builtins.tryEval (let v = pkgs.lib.attrByPath (pkgs.lib.splitString "." a) null pkgs; in v != null && pkgs.lib.isDerivation v)).value) [ ' + $list + ' ]'
+    )
+    let r = (^nix eval --json --impure --expr $expr | complete)
+    if $r.exit_code != 0 { return [] }
+    let flags = $r.stdout | from json
+    $attrs | zip $flags | where {|p| $p.1 } | each {|p| $p.0 }
+}
+
+def locate-attrs [path: string] {
+    if (which nix-locate | is-empty) { return [] }
+    let r = (^nix-locate --minimal --top-level --at-root $path | complete)
+    if $r.exit_code != 0 { return [] }
+    $r.stdout | lines | each {|l| $l | str replace -r '\.(out|dev|bin|lib|man|doc|info|static|debug)$' '' } | uniq | first 8
+}
+
+def name-variants [name: string] {
+    let l = $name | str lowercase | str replace -r '\s.*$' ''
+    let dashed = $l | str replace -a '_' '-'
+    let no_ver = $l | str replace -r '[-_]?\+?-?\d+(\.\d+)*$' ''
+    let joined = $l | str replace -r '\+?-(\d+)(\.\d+)*$' '${1}'
+    let gtk = $l | str replace -r '\+-(\d+)(\.\d+)*$' '${1}'
+    let base = [$l $dashed $joined $gtk $no_ver] | where {|x| $x | is-not-empty }
+    let libs = (
+        $base
+        | each {|x| if ($x | str starts-with "lib") { $x | str replace -r '^lib' '' } else { $"lib($x)" } }
+    )
+    $base | append $libs | uniq
+}
+
+def candidate-attrs [kind: string, name: string] {
+    mut c = []
+    match $kind {
+        "pkgconfig" => { $c = (locate-attrs $"/lib/pkgconfig/($name).pc") }
+        "header" => { $c = (locate-attrs $"/include/($name)") }
+        "command" => { $c = (locate-attrs $"/bin/($name)") }
+        "lib" => { $c = (locate-attrs $"/lib/lib($name).so") }
+        _ => { }
+    }
+    mut extra = (name-variants $name)
+    if $kind == "header" {
+        let stem = $name | path basename | str replace -r '\.[^.]+$' ''
+        let dir = $name | path dirname
+        $extra = ($extra | append (name-variants $stem))
+        if $dir != "" and $dir != "." { $extra = ($extra | append (name-variants $dir)) }
+    }
+    if $kind == "command" { $extra = [$name] | append $extra }
+    if $kind == "cmake" {
+        let qt = $name | parse -r '^Qt6(?<m>\w+)$'
+        if not ($qt | is-empty) {
+            let m = (
+                $qt
+                | first
+                | get m
+                | str lowercase
+            )
+            $extra = ([$"qt6Packages.qt($m)" $"kdePackages.qt($m)"] | append $extra)
+        }
+    }
+    let all = $c | append $extra | uniq
+    let ok = (existing-attrs $all)
+    $all | where {|a| $ok | any {|o| $o == $a } }
+}
+
+# regex -> kind, run over the failing derivation's log
+def detect-missing [log: string] {
+    let rules = [
+        {
+            kind: "pkgconfig"
+            re: "Package '(?<n>[^']+)'(?:, required by '[^']*')?,? not found"
+        }
+        {
+            kind: "pkgconfig"
+            re: 'Package (?<n>[A-Za-z0-9_.+-]+) was not found in the pkg-config search path'
+        }
+        {kind: "pkgconfig", re: "No package '(?<n>[^']+)' found"}
+        {kind: "pkgconfig", re: 'Dependency "(?<n>[^"]+)" not found'}
+        {kind: "pkgconfig", re: 'Run-time dependency (?<n>\S+) found: NO'}
+        {
+            kind: "pkgconfig"
+            re: 'The system library `(?<n>[^`]+)` required by crate'
+        }
+        {
+            kind: "cmake"
+            re: 'Could not find a package configuration file provided by "(?<n>[^"]+)"'
+        }
+        {
+            kind: "header"
+            re: 'fatal error: (?<n>[\w./+\-]+): No such file or directory'
+        }
+        {
+            kind: "header"
+            re: "'(?<n>[\\w./+\\-]+\\.h(?:pp|xx)?)' file not found"
+        }
+        {kind: "command", re: 'line \d+: (?<n>[\w.+\-]+): command not found'}
+        {kind: "command", re: '(?m)^(?<n>[\w.+\-]+): command not found'}
+        {kind: "command", re: "Program '(?<n>[^']+)' not found"}
+        {
+            kind: "command"
+            re: "exec: \"(?<n>[^\"]+)\": executable file not found"
+        }
+        {kind: "lib", re: 'cannot find -l(?<n>[\w.+\-]+)'}
+    ]
+    mut found = []
+    for r in $rules {
+        for m in ($log | parse -r $r.re) {
+            $found = ($found | append {kind: $r.kind, name: ($m.n | str trim)})
+        }
+    }
+    if ($log | str contains "CMake Error") {
+        for m in ($log | parse -r 'Could NOT find (?<n>\w+)') {
+            $found = ($found | append {kind: "cmake", name: $m.n})
+        }
+    }
+    $found | uniq
+}
+
+# add `attr` to the function formals and to (native)buildInputs
+def add-dependency [file: string, attr: string, native: bool] {
+    let arg = $attr | split row "." | first
+    mut lines = open --raw $file | lines
+    let hdr = (
+        $lines
+        | enumerate
+        | where {|x| $x.item =~ '^\}(\s*@\s*\w+)?\s*:' }
+        | get -o 0
+    )
+    if $hdr == null or not (($lines | first) =~ '^\{\s*$') {
+        return {ok: false, msg: "function header is not in multi-line `{ … }:` form"}
+    }
+    let formals = $lines | slice 0..<$hdr.index
+    if not ($formals | any {|l| $l =~ ('^\s*' + $arg + '\s*(,|\?|$)') }) {
+        mut pos = $hdr.index
+        let prev = $lines | get ($pos - 1)
+        if ($prev | str trim) == "..." { $pos = $pos - 1 }
+        let before = $lines | get ($pos - 1)
+        let indent = (
+            $before
+            | parse -r '^(?<i>\s*)'
+            | first
+            | get i
+        )
+        if not ($before | str trim | str ends-with ",") and ($before | str trim) != "{" {
+            $lines = ($lines | update ($pos - 1) {|l| $l + "," })
+        }
+        $lines = ($lines | insert $pos $"($indent)($arg),")
+    }
+    let key = if $native { "nativeBuildInputs" } else { "buildInputs" }
+    let kpat = ('^\s*' + $key + '\s*=\s*\[')
+    let at = (
+        $lines
+        | enumerate
+        | where {|x| $x.item =~ $kpat }
+        | get -o 0
+    )
+    if $at == null {
+        return {
+            ok: false
+            msg: $"no `($key) = [` list found"
+        }
+    }
+    let line = $at.item
+    if ($line | str contains "]") {
+        $lines = (
+            $lines
+            | update $at.index {|l| $l | str replace '[' $"[($attr) " | str replace -r '\[(\S+) \s*\]' '[${1}]' }
+        )
+    } else {
+        mut k = $at.index + 1
+        while $k < ($lines | length) and not (($lines | get $k) =~ '^\s*\]') {
+            if (($lines | get $k) | str trim | str replace -r '\s*#.*$' '') == $attr {
+                return {
+                    ok: false
+                    msg: $"($attr) is already in ($key)"
+                }
+            }
+            $k = $k + 1
+        }
+        let ind = (
+            $line
+            | parse -r '^(?<i>\s*)'
+            | first
+            | get i
+        )
+        $lines = ($lines | insert ($at.index + 1) $"($ind)    ($attr)")
+    }
+    save-lines $file $lines
+    {
+        ok: true
+        msg: $"($attr) -> ($key)"
+    }
+}
+
+# which group file defines the derivation named `drvname-<version>`?
+def file-for-drv [g: record, drvname: string] {
+    let hits = ($g.all | each {|f|
+        let pn = (extract-field (open --raw $f) "pname")
+        {f: $f, pn: $pn}
+    } | where {|x| $x.pn != null and (($drvname == $x.pn) or ($drvname | str starts-with $"($x.pn)-")) })
+    if ($hits | is-empty) {
+        null
+    } else {
+        $hits | sort-by {|x| $x.pn | str length } | last | get f
+    }
+}
+
+def build-and-fix [g: record, opts: record] {
+    print "  building (this can take a while) ..."
+    mut tried = []
+    let logfile = $"/tmp/update-packages-($g.name).log"
+    for i in 1..$opts.max_attempts {
+        let t = (target-args $g)
+        let r = (^nix build ...$t --no-link --keep-going -L | complete)
+        $"($r.stderr)" | save -f $logfile
+        if $r.exit_code == 0 {
+            print $"  ✓ ($g.name) builds successfully"
+            return true
+        }
+        let ms = (parse-mismatches $r.stderr)
+        if not ($ms | is-empty) {
+            print "  hash mismatch during build:"
+            if (apply-mismatches $g $ms) > 0 { continue }
+        }
+        # find the failing derivation(s)
+        let failed = (
+            $r.stderr
+            | parse -r "builder for '/nix/store/[^-]+-(?<n>[^']+)\\.drv' failed"
+            | get n
+            | uniq
+        )
+        mut fixed_any = false
+        let names = if ($failed | is-empty) { [""] } else { $failed }
+        for dn in $names {
+            let seg = if $dn == "" { $r.stderr } else {
+                let pfx = ($dn + "> ")
+                let s = (
+                    $r.stderr
+                    | lines
+                    | where {|l| $l | str contains $pfx }
+                    | each {|l| $l | split row $pfx | skip 1 | str join $pfx }
+                )
+                if ($s | is-empty) {
+                    $r.stderr
+                } else {
+                    $s | str join "\n"
+                }
+            }
+            let target_file = if $dn == "" { null } else { file-for-drv $g $dn }
+            let file = (
+                $target_file
+                | default (
+                    $g.all
+                    | where {|f| $f | str ends-with "default.nix" }
+                    | get -o 0
+                )
+                | default ($g.all | first)
+            )
+            for m in (detect-missing $seg) {
+                let key = $"($file):($m.kind):($m.name)"
+                if ($tried | any {|k| $k == $key }) { continue }
+                $tried = ($tried | append $key)
+                let cands = (candidate-attrs $m.kind $m.name)
+                if ($cands | is-empty) {
+                    print $"  ⚠ missing ($m.kind) `($m.name)` — no nixpkgs attribute found, add it manually"
+                    continue
+                }
+                let attr = $cands | first
+                let res = ((add-dependency
+                    $file
+                    $attr
+                    ($m.kind == "command")
+                ))
+                if $res.ok {
+                    print $"  + ($m.kind) `($m.name)` => ($res.msg) in ($file)"
+                    $fixed_any = true
+                } else {
+                    print $"  ⚠ could not add ($attr) for ($m.kind) `($m.name)` to ($file): ($res.msg)"
+                }
+            }
+        }
+        if not $fixed_any {
+            print $"  ✗ build failed and no further missing dependency could be fixed automatically \(log: ($logfile)\):"
+            $r.stderr | lines | last 25 | each {|l| print $"    ($l)" }
+            return false
+        }
+        print $"  retrying build \(attempt ($i + 1) of ($opts.max_attempts)\) ..."
+    }
+    print $"  ✗ gave up after ($opts.max_attempts) attempts \(log: ($logfile)\)"
+    false
+}
+
+# ───────────────────────────── entry point ─────────────────────────────
+
+def main [
+    ...names: string
+    --build (-b)               # build after updating; auto-add missing dependencies until it compiles
+    --no-update (-n)           # skip rev/tag/version bump
+    --max-attempts (-m): int = 10
+    --rehash (-r)              # force re-resolving derived hashes
+    --include-pinned (-p)      # also bump overrideAttrs fetchers / pinned commits
+] {
+    let opts = {
+        max_attempts: $max_attempts
+        rehash: $rehash
+        include_pinned: $include_pinned
+    }
+    let groups = (discover-groups $names)
+    mut failures = []
+    for g in $groups {
+        print $"==> ($g.name)"
+        if not $no_update or $rehash {
+            for f in $g.files {
+                print $"--> ($f)"
+                try {
+                    if $no_update {
+                        # only the derived-hash reset
+                        save-lines $f (reset-derived (open --raw $f | lines))
+                    } else {
+                        update-file $f $opts | ignore
+                    }
+                } catch {|err|
+                    print -e $"  ! failed: ($err.msg)"
+                }
+            }
+        }
+        let ok = (
+            try {
+                settle-fods $g $opts
+            } catch {|err|
+                print -e $"  ! settle failed: ($err.msg)"
+                false
+            }
+        )
+        if $build {
+            let built = (
+                try {
+                    build-and-fix $g $opts
+                } catch {|err|
+                    print -e $"  ! build failed: ($err.msg)"
+                    false
+                }
+            )
+            if not $built { $failures = ($failures | append $g.name) }
+        } else if not $ok {
+            $failures = ($failures | append $g.name)
+        }
+    }
+    if not ($failures | is-empty) {
+        print -e $"\nneeds attention: ($failures | str join ', ')"
+        exit 1
     }
 }
