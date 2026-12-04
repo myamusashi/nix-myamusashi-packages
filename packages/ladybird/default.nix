@@ -44,6 +44,7 @@
     simdutf,
     nixosTests,
     nix-update-script,
+    pipewire,
     sdl3,
     icu78,
     simdjson,
@@ -197,6 +198,7 @@ in
             dbus
             elfutils
             libpulseaudio
+            pipewire
             libva
             glib
             libdrm
