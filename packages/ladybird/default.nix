@@ -27,6 +27,7 @@
     libpsl,
     libedit,
     libpulseaudio,
+    libva,
     libwebp,
     mimalloc,
     openssl,
@@ -196,6 +197,7 @@ in
             dbus
             elfutils
             libpulseaudio
+            libva
             glib
             libdrm
             qt6Packages.qtpositioning
