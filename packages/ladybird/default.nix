@@ -59,13 +59,13 @@
 in
     stdenv.mkDerivation (finalAttrs: {
         pname = "ladybird";
-        version = "2026.49.0";
+        version = "2026.49.1";
 
         src = fetchFromGitHub {
             owner = "LadybirdBrowser";
             repo = "ladybird";
             tag = finalAttrs.version;
-            hash = "sha256-P8SBFuEftjYbs85nrwYSmRmnkuUaXcgmJ8/e3To4C10=";
+            hash = "sha256-zZ1qu0KvSZz8Y3qboQvyP52vsg7eikIxbsKuZpXNZiM=";
             nativeBuildInputs = [gitMinimal];
             # Keep the commit shown in About Ladybird when building from an archive.
             postFetch = ''

@@ -21,7 +21,7 @@ stdenvNoCC.mkDerivation rec {
     src = fetchFromGitHub {
         owner = "Vladimir-csp";
         repo = "app2unit";
-        tag = "v${version}";
+        rev = "47e23ec6ab9e97bbe335c32fb640744a29bf32f7";
         hash = "sha256-TIY+/9ekGub+10uyqXy5aYU+2NLysMtaQnD1PIjBCFA=";
     };
 
