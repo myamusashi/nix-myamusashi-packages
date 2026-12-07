@@ -13,7 +13,7 @@
             inputs.nixpkgs.follows = "nixpkgs";
         };
         loaf-fm = {
-            url = "github:m-uvex/loaf-fm";
+            url = "github:myamusashi/loaf-fm";
             inputs.nixpkgs.follows = "nixpkgs";
         };
         hyprland = {
