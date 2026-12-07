@@ -619,11 +619,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1796603327,
-        "narHash": "sha256-qCnkrTwZQcgZa/g4FqetBVeda3ESpua4zLZX7Uiof+4=",
+        "lastModified": 1796612904,
+        "narHash": "sha256-64yuO5TWrPpmI4t7E8JrwlgbiQQe2DpN8qVizyox08o=",
         "owner": "myamusashi",
         "repo": "loaf-fm",
-        "rev": "579025ba61c14d3cd30dccbb19badae7dbd1db7b",
+        "rev": "90dd1bb3c125c1281cc86c6c2500769f1598eb41",
         "type": "github"
       },
       "original": {
