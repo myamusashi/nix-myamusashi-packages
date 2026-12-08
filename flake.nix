@@ -17,7 +17,7 @@
             inputs.nixpkgs.follows = "nixpkgs";
         };
         hyprland = {
-            url = "github:hyprwm/Hyprland?rev=361cb009d331c0a17f9138e0c52c0ad2c7c92592";
+            url = "github:hyprwm/Hyprland";
             inputs.nixpkgs.follows = "nixpkgs";
         };
         mangaDesk = {
