@@ -50,7 +50,7 @@ in {
             patches =
                 (previous.patches or [])
                 ++ [
-                    ./0001-fix-partial-surface-damage.patch
+                    ./0001-fix-surface-damage.patch
                 ];
         });
     in {
