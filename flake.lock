@@ -622,26 +622,6 @@
         "type": "github"
       }
     },
-    "lightauth": {
-      "inputs": {
-        "nixpkgs": [
-          "nixpkgs"
-        ]
-      },
-      "locked": {
-        "lastModified": 1794800988,
-        "narHash": "sha256-rETvciFsIil/X1euxOkJk4mUcV0rJJOSSigR1csIZEY=",
-        "ref": "refs/heads/master",
-        "rev": "f76a8a53bf6058eaf6cc6ccdb525e8e9e8a59be4",
-        "revCount": 34,
-        "type": "git",
-        "url": "https://git.myamusashi.cc/myamusashi/lightauth"
-      },
-      "original": {
-        "type": "git",
-        "url": "https://git.myamusashi.cc/myamusashi/lightauth"
-      }
-    },
     "loaf-fm": {
       "inputs": {
         "flake-utils": "flake-utils",
@@ -661,26 +641,6 @@
         "owner": "myamusashi",
         "repo": "loaf-fm",
         "type": "github"
-      }
-    },
-    "mangaDesk": {
-      "inputs": {
-        "nixpkgs": [
-          "nixpkgs"
-        ]
-      },
-      "locked": {
-        "lastModified": 1794801046,
-        "narHash": "sha256-mHnVD3EiB2NEJvJfTRO4PTgKLWWRq22L3XqmaXjkwow=",
-        "ref": "refs/heads/master",
-        "rev": "7d2f708dc0fe17c3e133dc6170fcaeabbb8b699a",
-        "revCount": 16,
-        "type": "git",
-        "url": "https://git.myamusashi.cc/myamusashi/mangaDesk"
-      },
-      "original": {
-        "type": "git",
-        "url": "https://git.myamusashi.cc/myamusashi/mangaDesk"
       }
     },
     "neovim-nightly-overlay": {
@@ -862,9 +822,7 @@
         "flake-parts": "flake-parts",
         "home-manager": "home-manager",
         "hyprland": "hyprland",
-        "lightauth": "lightauth",
         "loaf-fm": "loaf-fm",
-        "mangaDesk": "mangaDesk",
         "neovim-nightly-overlay": "neovim-nightly-overlay",
         "nixpkgs": "nixpkgs",
         "omp": "omp",
