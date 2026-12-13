@@ -11,6 +11,7 @@
     libopus,
     ffmpeg,
     openh264,
+    dav1d,
     crc32c,
     libvpx,
     libx11,
@@ -86,6 +87,7 @@ stdenv.mkDerivation {
         libgbm
         libdrm
         libGL
+        dav1d
     ];
 
     passthru.updateScript = unstableGitUpdater {};
