@@ -4,7 +4,6 @@
     inherit
         (inputs)
         neovim-nightly-overlay
-        wl-screenrec-fork
         omp
         serein
         mangaDesk
@@ -41,7 +40,6 @@ in {
 
         ompPkgs = omp.packages.${system}.default;
         sereinPkgs = serein.packages.${system}.default;
-        wlScrnFork = wl-screenrec-fork.packages.${system}.default;
         mangaDeskPkgs = mangaDesk.packages.${system}.default;
         qmlformatRsPkgs = qmlformat-rs.packages.${system}.default;
         lightauthPkgs = lightauth.packages.${system}.default;
@@ -66,7 +64,6 @@ in {
                 inherit (pkgs) zapfast yapfast;
             }
             // {
-                wl-screenrec-fork = wlScrnFork;
                 omp = ompPkgs;
                 serein = sereinPkgs;
                 mangaDesk = mangaDeskPkgs;

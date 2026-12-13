@@ -4,10 +4,6 @@
     inputs = {
         nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
         flake-parts.url = "github:hercules-ci/flake-parts";
-        wl-screenrec-fork = {
-            url = "github:myamusashi/wl-screenrec";
-            inputs.nixpkgs.follows = "nixpkgs";
-        };
         neovim-nightly-overlay = {
             url = "github:nix-community/neovim-nightly-overlay";
             inputs.nixpkgs.follows = "nixpkgs";
@@ -18,14 +14,6 @@
         };
         hyprland = {
             url = "github:hyprwm/Hyprland";
-            inputs.nixpkgs.follows = "nixpkgs";
-        };
-        mangaDesk = {
-            url = "git+https://git.myamusashi.cc/myamusashi/mangaDesk";
-            inputs.nixpkgs.follows = "nixpkgs";
-        };
-        lightauth = {
-            url = "git+https://git.myamusashi.cc/myamusashi/lightauth";
             inputs.nixpkgs.follows = "nixpkgs";
         };
         qmlformat-rs = {
