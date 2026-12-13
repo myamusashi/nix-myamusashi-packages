@@ -12,7 +12,6 @@
     ffmpeg,
     openh264,
     dav1d,
-    crc32c,
     libvpx,
     libx11,
     libxtst,
@@ -32,13 +31,13 @@
 }:
 stdenv.mkDerivation {
     pname = "tg_owt";
-    version = "unstable-a9d098a8";
+    version = "unstable-b0f60203";
 
     src = fetchFromGitHub {
         owner = "desktop-app";
         repo = "tg_owt";
-        rev = "a9d098a8f126dff818889d56f4241d7d2aaac9c1";
-        hash = "sha256-SVVhnwZzv3yVh2GHwAog7Jgw59jCqekPHHsrCd2O/Nk=";
+        rev = "b0f60203a4348eb4062346a18276170a499f9234";
+        hash = "sha256-5Br3actWZQGU/CRjB41oi7piGkJpUqspjk3Rrw73FjY=";
         fetchSubmodules = true;
     };
 
@@ -71,7 +70,6 @@ stdenv.mkDerivation {
         libopus
         ffmpeg
         openh264
-        crc32c
         libvpx
         abseil-cpp
         libx11

@@ -22,8 +22,10 @@
     wallet_engine ? callPackage ./wallet-engine.nix {},
     lz4,
     xxhash,
-    ffmpeg_6,
+    ffmpeg,
     pango,
+    libpulseaudio,
+    libfido2,
     protobuf,
     openal-soft,
     minizip-ng-compat,
@@ -79,7 +81,7 @@ stdenv.mkDerivation (finalAttrs: {
         qt6.qtsvg
         lz4
         xxhash
-        ffmpeg_6
+        ffmpeg
         openal-soft
         minizip-ng-compat
         range-v3
@@ -93,6 +95,8 @@ stdenv.mkDerivation (finalAttrs: {
         tmath
         wallet_engine
         pango
+        libpulseaudio
+        libfido2
         microsoft-gsl
         boost
         ada
@@ -115,7 +119,7 @@ stdenv.mkDerivation (finalAttrs: {
     ];
 
     passthru = {
-        inherit tg_owt tlottie tinyasr tinylid tmarkdown tmath;
+        inherit tg_owt tlottie tinyasr tinylid tmarkdown tmath wallet_engine;
         updateScript = nix-update-script {};
     };
 
