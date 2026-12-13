@@ -15,6 +15,10 @@
     tdlib,
     tg_owt ? callPackage ./tg_owt.nix {inherit stdenv;},
     tlottie ? callPackage ./tlottie.nix {},
+    tinyasr ? callPackage ./tinyasr.nix {},
+    tinylid ? callPackage ./tinylid.nix {},
+    tmarkdown ? callPackage ./tmarkdown.nix {},
+    tmath ? callPackage ./tmath.nix {},
     wallet_engine ? callPackage ./wallet-engine.nix {},
     lz4,
     xxhash,
@@ -41,14 +45,14 @@
 # - https://github.com/void-linux/void-packages/blob/master/srcpkgs/telegram-desktop/template
 stdenv.mkDerivation (finalAttrs: {
     pname = "telegram-desktop-unwrapped";
-    version = "7.4.7";
+    version = "7.5.3";
 
     src = fetchFromGitHub {
         owner = "telegramdesktop";
         repo = "tdesktop";
         rev = "v${finalAttrs.version}";
         fetchSubmodules = true;
-        hash = "sha256-TCDRuWtLHaFHu6GfRvymU0kwI8JDrrQ+E7tVpZVHHVQ=";
+        hash = "sha256-/Kc6dHcjPkqWPBQZXca78bcSANC2BXY+Jcw3/pM4H9M=";
     };
 
     cargoRoot = "Telegram/ThirdParty/twidget/rust";
@@ -83,6 +87,10 @@ stdenv.mkDerivation (finalAttrs: {
         rnnoise
         tg_owt
         tlottie
+        tinyasr
+        tinylid
+        tmarkdown
+        tmath
         wallet_engine
         pango
         microsoft-gsl
@@ -107,7 +115,7 @@ stdenv.mkDerivation (finalAttrs: {
     ];
 
     passthru = {
-        inherit tg_owt tlottie;
+        inherit tg_owt tlottie tinyasr tinylid tmarkdown tmath;
         updateScript = nix-update-script {};
     };
 
