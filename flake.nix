@@ -13,7 +13,7 @@
             inputs.nixpkgs.follows = "nixpkgs";
         };
         hyprland = {
-            url = "github:hyprwm/Hyprland";
+            url = "github:hyprwm/Hyprland?ref=6cea1c9000165431b756d7c904676863ef6ca60f";
             inputs.nixpkgs.follows = "nixpkgs";
         };
         qmlformat-rs = {

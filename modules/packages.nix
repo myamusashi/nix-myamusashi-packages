@@ -48,7 +48,7 @@ in {
             patches =
                 (previous.patches or [])
                 ++ [
-                    ./0001-fix-surface-damage.patch
+                    ./partial-damage-and-session-lock-fixes.patch
                 ];
         });
     in {
