@@ -904,11 +904,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1796379656,
-        "narHash": "sha256-Ge/AmuFb8Js//Lg9c3uYCQP3+Fbl1SIJ2x7LzfKRI+E=",
+        "lastModified": 1797238028,
+        "narHash": "sha256-4hbOMpW/EVl6ozT5ufvRn72duXazsEgi1Hs+dY3PbhY=",
         "owner": "myamusashi",
         "repo": "Serein",
-        "rev": "723c3152dc003139a9e7100d0423eb5f59b17430",
+        "rev": "b9d7d9e09b07f174e947da04bc2477cb7aa4546e",
         "type": "github"
       },
       "original": {
