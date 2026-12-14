@@ -6,9 +6,7 @@
         neovim-nightly-overlay
         omp
         serein
-        mangaDesk
         qmlformat-rs
-        lightauth
         loaf-fm
         hyprland
         ;
@@ -40,9 +38,7 @@ in {
 
         ompPkgs = omp.packages.${system}.default;
         sereinPkgs = serein.packages.${system}.default;
-        mangaDeskPkgs = mangaDesk.packages.${system}.default;
         qmlformatRsPkgs = qmlformat-rs.packages.${system}.default;
-        lightauthPkgs = lightauth.packages.${system}.default;
         loafFmPkgs = loaf-fm.packages.${system}.default;
         hyprlandPkgs = hyprland.packages.${system}.default.overrideAttrs (previous: {
             patches =
@@ -66,9 +62,7 @@ in {
             // {
                 omp = ompPkgs;
                 serein = sereinPkgs;
-                mangaDesk = mangaDeskPkgs;
                 qmlformat-rs = qmlformatRsPkgs;
-                lightauth = lightauthPkgs;
                 loaf-fm = loafFmPkgs;
                 hyprland = hyprlandPkgs;
             };
