@@ -7,15 +7,15 @@
 }:
 rustPlatform.buildRustPackage (finalAttrs: {
     pname = "tmarkdown";
-    version = "unstable-dd7cf486";
+    version = "unstable-1ac33691";
 
     __structuredAttrs = true;
 
     src = fetchFromGitHub {
         owner = "desktop-app";
         repo = "tmarkdown";
-        rev = "dd7cf4866be733acc1e22becc257143f4720c198";
-        hash = "sha256-CUKGiB0XCuGtEI50Ebmkr4aIX1GH+FdC8PpeunYGxU4=";
+        rev = "1ac3369102ccdcf6bd44395985a44d1bac9839d9";
+        hash = "sha256-0Tv0bArjvhXSddtiwRWjDbOs9SYjgVrUYy+eui0wvvA=";
     };
 
     cargoHash = "sha256-LIsffdHVfhQE+cRHQq/FN8pU7zcnELDgIGAtFGw1dIQ=";

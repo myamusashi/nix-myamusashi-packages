@@ -16,13 +16,13 @@
 }:
 stdenvNoCC.mkDerivation rec {
     pname = "app2unit";
-    version = "unstable-47e23ec6";
+    version = "unstable-78519f3a";
 
     src = fetchFromGitHub {
         owner = "Vladimir-csp";
         repo = "app2unit";
-        rev = "47e23ec6ab9e97bbe335c32fb640744a29bf32f7";
-        hash = "sha256-TIY+/9ekGub+10uyqXy5aYU+2NLysMtaQnD1PIjBCFA=";
+        rev = "78519f3ab22bee2721e25a11e25f5c3b71be1fd9";
+        hash = "sha256-S8EIwRDM/OwLM7isTgimjwpWLTpgjJVrQp5HvQsNbVo=";
     };
 
     nativeBuildInputs = [makeWrapper];

@@ -7,15 +7,15 @@
 }:
 rustPlatform.buildRustPackage (finalAttrs: {
     pname = "tinyasr";
-    version = "unstable-e0342891";
+    version = "unstable-fcb04d3b";
 
     __structuredAttrs = true;
 
     src = fetchFromGitHub {
         owner = "dkaraush";
         repo = "tinyasr";
-        rev = "e034289132667fa8e87dd8d474a4dc59d447b2dc";
-        hash = "sha256-7dLdnG+XDUqfY5zned139Jk80sMcl0VduXx1MCyRYwc=";
+        rev = "fcb04d3b46fde69a6f73461a75567f94d613f0f9";
+        hash = "sha256-hdVixkPwWCLQuJZVRfyW9EDwgVAcxtDz7oiiwrKzIko=";
     };
 
     # package has no dependencies

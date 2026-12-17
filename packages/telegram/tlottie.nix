@@ -5,13 +5,13 @@
 }:
 rustPlatform.buildRustPackage (finalAttrs: {
     pname = "tlottie";
-    version = "1.0.6";
+    version = "1.0.7";
 
     src = fetchFromGitHub {
         owner = "dkaraush";
         repo = "tlottie";
         tag = "v${finalAttrs.version}";
-        hash = "sha256-WtYyyf7AL+jtYY368X26PTnKSBUSZ9+IZjod/T5Oceg=";
+        hash = "sha256-jIzoHaV1eEqQ2imKbQE/XzLEvR0j8hXGGZgjLbcfabY=";
         fetchSubmodules = true;
     };
 
