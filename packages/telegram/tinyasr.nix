@@ -25,6 +25,21 @@ rustPlatform.buildRustPackage (finalAttrs: {
         substituteInPlace ./Cargo.toml \
           --replace-fail 'crate-type = ["rlib", "staticlib"]' \
                          'crate-type = ["cdylib"]'
+        if grep -q 'int low_cpu' include/tinyasr.h; then
+          substituteInPlace include/tinyasr.h \
+            --replace-fail '#ifndef TINYASR_H
+#define TINYASR_H' \
+                           '#ifndef TINYASR_H
+#define TINYASR_H
+#define TINYASR_API_HAS_LOW_CPU 1'
+        else
+          substituteInPlace include/tinyasr.h \
+            --replace-fail '#ifndef TINYASR_H
+#define TINYASR_H' \
+                           '#ifndef TINYASR_H
+#define TINYASR_H
+#define TINYASR_API_HAS_LOW_CPU 0'
+        fi
     '';
 
     postInstall = ''

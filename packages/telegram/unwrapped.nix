@@ -64,6 +64,10 @@ stdenv.mkDerivation (finalAttrs: {
         hash = "sha256-NAjFvRuwebJ3sWVNhnEfyzBa3i8MTFG3lHJ7f3Keqb4=";
     };
 
+    patches = [
+        ./tinyasr-session-new.patch
+    ];
+
     nativeBuildInputs = [
         pkg-config
         cmake

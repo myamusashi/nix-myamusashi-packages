@@ -1,0 +1,26 @@
+--- a/Telegram/SourceFiles/speech/speech_native.cpp
++++ b/Telegram/SourceFiles/speech/speech_native.cpp
+@@ -153,7 +153,17 @@ RecognitionSession::RecognitionSession(
+-	_session = tinyasr_session_new(
+-		_models.get(),
+-		codes.constData(),
+-		nullptr,
+-		nullptr,
+-		Beam());
++#if TINYASR_API_HAS_LOW_CPU
++	_session = tinyasr_session_new(
++		_models.get(),
++		codes.constData(),
++		nullptr,
++		nullptr,
++		Beam(),
++		0);
++#else
++	_session = tinyasr_session_new(
++		_models.get(),
++		codes.constData(),
++		nullptr,
++		nullptr,
++		Beam());
++#endif
+ }
