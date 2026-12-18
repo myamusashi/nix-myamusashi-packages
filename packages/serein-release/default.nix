@@ -22,11 +22,11 @@
     pipewire,
 }: let
     pname = "serein";
-    version = "1.0.0-nightly.20261215.131";
+    version = "1.0.0-nightly.20261217.135";
 
     src = fetchurl {
         url = "https://github.com/ViceVerse-cz/Serein/releases/download/v${version}/serein-v${version}-Linux-X64.AppImage";
-        hash = "sha256-NRU8rTaWng0+uEGoz54YgEU+0a1I30Nn8ZKD7WK/86E=";
+        hash = "sha256-LRUUuShoujmNPUxNpePQnm4YnhcIoSFQ+KsfLhr0cfk=";
     };
 
     extracted = appimageTools.extract {inherit pname version src;};
