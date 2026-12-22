@@ -59,13 +59,13 @@
 in
     stdenv.mkDerivation (finalAttrs: {
         pname = "ladybird";
-        version = "2026.50.1";
+        version = "2026.51.2";
 
         src = fetchFromGitHub {
             owner = "LadybirdBrowser";
             repo = "ladybird";
             tag = finalAttrs.version;
-            hash = "sha256-Ouyo1RSsO/E+NJNeeHmDTZvXWUdJS3qzxduV2U/7TzQ=";
+            hash = "sha256-OFtNmkiUWCUa8Kaqp8zrjJGU4IXoEevhOw8EABirjkQ=";
             nativeBuildInputs = [gitMinimal];
             # Keep the commit shown in About Ladybird when building from an archive.
             postFetch = ''
@@ -78,7 +78,7 @@ in
 
         cargoDeps = rustPlatform.fetchCargoVendor {
             inherit (finalAttrs) pname version src;
-            hash = "sha256-htUEGrjHnloygPL6neIQCmkKI9zUEps+2BmR8Ti5qJU=";
+            hash = "sha256-DzmkMwYNeZ8KUkL4DN6BF22PyLUsczhOOKZ8xmRo7yM=";
         };
 
         patches = [
