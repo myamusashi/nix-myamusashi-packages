@@ -8,16 +8,8 @@
             url = "github:nix-community/neovim-nightly-overlay";
             inputs.nixpkgs.follows = "nixpkgs";
         };
-        loaf-fm = {
-            url = "github:myamusashi/loaf-fm";
-            inputs.nixpkgs.follows = "nixpkgs";
-        };
         hyprland = {
             url = "github:hyprwm/Hyprland?ref=6cea1c9000165431b756d7c904676863ef6ca60f";
-            inputs.nixpkgs.follows = "nixpkgs";
-        };
-        qmlformat-rs = {
-            url = "git+https://git.myamusashi.cc/myamusashi/qmlformat-rs";
             inputs.nixpkgs.follows = "nixpkgs";
         };
         omp = {
@@ -26,10 +18,6 @@
         };
         zapfast = {
             url = "github:crmne/zapfast";
-            inputs.nixpkgs.follows = "nixpkgs";
-        };
-        yapfast = {
-            url = "github:yapfast/yapfast";
             inputs.nixpkgs.follows = "nixpkgs";
         };
         serein = {

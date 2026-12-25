@@ -6,8 +6,6 @@
         neovim-nightly-overlay
         omp
         serein
-        qmlformat-rs
-        loaf-fm
         hyprland
         ;
 
@@ -39,8 +37,6 @@ in {
 
         ompPkgs = omp.packages.${system}.default;
         sereinPkgs = serein.packages.${system}.default;
-        qmlformatRsPkgs = qmlformat-rs.packages.${system}.default;
-        loafFmPkgs = loaf-fm.packages.${system}.default;
         hyprlandPkgs = hyprland.packages.${system}.default.overrideAttrs (previous: {
             patches =
                 (previous.patches or [])
@@ -58,13 +54,11 @@ in {
             })
             // {
                 inherit (pkgsWithNeovim) neovim;
-                inherit (pkgs) zapfast yapfast;
+                inherit (pkgs) zapfast;
             }
             // {
                 omp = ompPkgs;
                 serein = sereinPkgs;
-                qmlformat-rs = qmlformatRsPkgs;
-                loaf-fm = loafFmPkgs;
                 hyprland = hyprlandPkgs;
             };
     };
