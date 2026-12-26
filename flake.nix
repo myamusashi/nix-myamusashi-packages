@@ -9,7 +9,7 @@
             inputs.nixpkgs.follows = "nixpkgs";
         };
         hyprland = {
-            url = "github:hyprwm/Hyprland?ref=6cea1c9000165431b756d7c904676863ef6ca60f";
+            url = "github:hyprwm/Hyprland?ref=27833b41fc76b837337a961d79a34126ba19267d";
             inputs.nixpkgs.follows = "nixpkgs";
         };
         omp = {
