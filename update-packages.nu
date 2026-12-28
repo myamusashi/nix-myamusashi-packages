@@ -6,6 +6,7 @@
 #   nu update-packages.nu telegram ladybird    # update named groups (dir name, flat file, or any path below packages/)
 #   nu update-packages.nu telegram/tg_owt.nix  # update just that file (its group is still used for building)
 #   nu update-packages.nu telegram --build     # ... then build until it compiles, auto-fixing missing deps
+#   nu update-packages.nu --exclude app2unit   # update all except excluded packages (also reads modules/packages.nix)
 #
 # Flags:
 #   -b, --build            After updating, build the package and loop: parse the build log for missing
@@ -20,6 +21,9 @@
 #                          even if no source changed
 #   -p, --include-pinned   Also bump sources that are normally left alone: fetchers inside
 #                          `overrideAttrs`, and pinned commit shas whose version is not `unstable-*`
+#   -e, --exclude LIST     Comma-separated package names to skip, in addition to `exclude` in
+#                          modules/packages.nix (explicit positional names still update packages excluded
+#                          in modules/packages.nix via callPackage)
 #
 # Requires: nix (nix-command + flakes), git (or it falls back to `nix run nixpkgs#git`), curl, tar,
 # coreutils `sort -V`. Optional: nix-locate (nix-index) gives much better dependency name resolution.
@@ -873,8 +877,50 @@ def file-sort-key [f: string] {
     ($depth * -10) + (if ($f | str ends-with "default.nix") { 5 } else { 0 })
 }
 
+# Read excluded package directory names from modules/packages.nix.
+# Matches Nix semantics: an explicit `exclude = [ ... ];` at the discoverPackages
+# call site overrides the default `exclude ? [ ... ]` parameter.
+def read-excluded-packages [file: string = "modules/packages.nix"] {
+    if not ($file | path exists) { return [] }
+    let stripped = (
+        open --raw $file
+        | lines
+        | each {|l| $l | str replace -r '#.*$' '' }
+        | str join "\n"
+    )
+    let explicit = $stripped | parse -r '(?s)\bexclude\s*=\s*\[(?<body>[^\]]*)\]'
+    let matched = if not ($explicit | is-empty) {
+        $explicit
+    } else {
+        $stripped | parse -r '(?s)\bexclude\s*\?\s*\[(?<body>[^\]]*)\]'
+    }
+    if ($matched | is-empty) { return [] }
+    $matched
+    | each {|m| $m.body | parse -r '"(?<name>[^"]+)"' | each {|r| $r.name } }
+    | flatten
+    | uniq
+}
+
+def parse-exclude-arg [raw: string] {
+    $raw
+    | split row ","
+    | each {|x|
+        $x
+        | str trim
+        | str replace -r '^(\./)?packages/' ''
+        | str replace -r '/.*$' ''
+        | str replace -r '\.nix$' ''
+    }
+    | where {|x| $x != "" }
+    | uniq
+}
+
 # A group is one top-level package: {name, attr, files, all}
-def discover-groups [names: list<string>] {
+def discover-groups [
+    names: list<string>
+    cli_exclude: list<string> = []
+    pkg_exclude: list<string> = []
+] {
     let pkg = "packages"
     let top = (
         ls $pkg
@@ -891,7 +937,18 @@ def discover-groups [names: list<string>] {
         }
     }
     let wanted = if ($names | is-empty) {
-        $top | each {|t| {top: $t, only: null} }
+        $top | each {|t|
+            let name = $t | str replace -r '\.nix$' ''
+            if ($name in $cli_exclude) {
+                print $"==> ($name) — excluded via --exclude, skipping"
+                null
+            } else if ($name in $pkg_exclude) {
+                print $"==> ($name) — excluded in modules/packages.nix, skipping"
+                null
+            } else {
+                {top: $t, only: null}
+            }
+        } | where {|x| $x != null }
     } else {
         $names | each {|n|
             let rel = $n | str replace -r '^(\./)?packages/' '' | str replace -r '/$' ''
@@ -901,21 +958,29 @@ def discover-groups [names: list<string>] {
                 print $"==> ($n) — not found under packages/, skipping"
                 null
             } else {
-                let is_sub = $rel | str contains "/"
-                let only = if $is_sub {
-                    let cands = [$"packages/($rel)" $"packages/($rel).nix" $"packages/($rel)/default.nix"]
-                    $cands | where {|c| $c | path exists } | get -o 0
-                } else { null }
-                {top: $t, only: $only}
+                let name = $t | str replace -r '\.nix$' ''
+                if ($name in $cli_exclude) {
+                    print $"==> ($name) — excluded via --exclude, skipping"
+                    null
+                } else {
+                    let is_sub = $rel | str contains "/"
+                    let only = if $is_sub {
+                        let cands = [$"packages/($rel)" $"packages/($rel).nix" $"packages/($rel)/default.nix"]
+                        $cands | where {|c| $c | path exists } | get -o 0
+                    } else { null }
+                    {top: $t, only: $only}
+                }
             }
         } | where {|x| $x != null }
     }
     $wanted | each {|w|
         let all = (do $all_of $w.top)
+        let name = $w.top | str replace -r '\.nix$' ''
         let has_default = $"($pkg)/($w.top)/default.nix" | path exists
+        let exposed = $has_default and (not ($name in $pkg_exclude))
         {
-            name: ($w.top | str replace -r '\.nix$' '')
-            attr: (if $has_default { $w.top } else { null })
+            name: $name
+            attr: (if $exposed { $w.top } else { null })
             all: $all
             files: (if $w.only != null { [$w.only] } else { $all })
         }
@@ -937,8 +1002,10 @@ def target-args [g: record] {
     if $g.attr != null {
         [$".#($g.attr)"]
     } else {
+        let defaults = $g.all | where {|f| ($f | path basename) == "default.nix" }
+        let entry = if ($defaults | is-empty) { $g.all | first } else { $defaults | last }
         let tmp = (mktemp --suffix .nix)
-        target-expr ($g.all | first) | save -f $tmp
+        target-expr $entry | save -f $tmp
         ["--impure" "-f" $tmp]
     }
 }
@@ -1349,18 +1416,21 @@ def build-and-fix [g: record, opts: record] {
 
 def main [
     ...names: string
-    --build (-b)               # build after updating; auto-add missing dependencies until it compiles
-    --no-update (-n)           # skip rev/tag/version bump
+    --build (-b)                 # build after updating; auto-add missing dependencies until it compiles
+    --no-update (-n)             # skip rev/tag/version bump
     --max-attempts (-m): int = 10
-    --rehash (-r)              # force re-resolving derived hashes
-    --include-pinned (-p)      # also bump overrideAttrs fetchers / pinned commits
+    --rehash (-r)                # force re-resolving derived hashes
+    --include-pinned (-p)        # also bump overrideAttrs fetchers / pinned commits
+    --exclude (-e): string = ""  # comma-separated packages to exclude (in addition to modules/packages.nix)
 ] {
     let opts = {
         max_attempts: $max_attempts
         rehash: $rehash
         include_pinned: $include_pinned
     }
-    let groups = (discover-groups $names)
+    let pkg_exclude = (read-excluded-packages)
+    let cli_exclude = (parse-exclude-arg $exclude)
+    let groups = (discover-groups $names $cli_exclude $pkg_exclude)
     mut failures = []
     for g in $groups {
         print $"==> ($g.name)"
