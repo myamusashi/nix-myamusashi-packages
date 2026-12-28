@@ -25,7 +25,7 @@ rustPlatform.buildRustPackage (finalAttrs: {
     dontCargoBuild = true;
     buildPhase = ''
         runHook preBuild
-        cargo rustc --offline --lib --release --locked \
+        cargo rustc --offline --lib --release \
             --features c-api --crate-type staticlib \
             -- --print native-static-libs
         runHook postBuild
