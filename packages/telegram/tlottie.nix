@@ -5,14 +5,13 @@
 }:
 rustPlatform.buildRustPackage (finalAttrs: {
     pname = "tlottie";
-    version = "1.0.6";
+    version = "unstable-b6488610";
 
     src = fetchFromGitHub {
         owner = "dkaraush";
         repo = "tlottie";
-        tag = "v${finalAttrs.version}";
-        hash = "sha256-WtYyyf7AL+jtYY368X26PTnKSBUSZ9+IZjod/T5Oceg=";
-        fetchSubmodules = true;
+        rev = "b6488610e87b568b58786af51c06d6c81acc57e1";
+        hash = "sha256-gz/+O9RrgsQ8RUFh2N0/nA0Z9dnEit6s4N3X4wALeXc=";
     };
 
     cargoLock = {

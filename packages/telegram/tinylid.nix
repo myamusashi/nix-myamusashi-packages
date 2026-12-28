@@ -7,15 +7,15 @@
 }:
 rustPlatform.buildRustPackage (finalAttrs: {
     pname = "tinylid";
-    version = "unstable-3aa39d3f";
+    version = "unstable-6bdf9bba";
 
     __structuredAttrs = true;
 
     src = fetchFromGitHub {
         owner = "dkaraush";
         repo = "tinylid";
-        rev = "3aa39d3ffd3fd25c15be35de1fbc8c2646fef238";
-        hash = "sha256-qupyAvjyPm8nNuYjn3e++Zv+QmTaJyYWiPzVYASjgwI=";
+        rev = "6bdf9bba1dd010e9a92527b9240c331d1da194b7";
+        hash = "sha256-lCh02zYoMeRE1WYs1M7qvuEOFaH6uXeGT/licWHpo7o=";
     };
 
     cargoHash = "sha256-Uu6hC8oA/a5XL8Vwkbe3irgTAtjz9EVKoO84k+1PpDE=";

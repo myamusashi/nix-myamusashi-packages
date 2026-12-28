@@ -7,15 +7,15 @@
 }:
 rustPlatform.buildRustPackage (finalAttrs: {
     pname = "tmath";
-    version = "unstable-07d31874";
+    version = "unstable-7ef4346c";
 
     __structuredAttrs = true;
 
     src = fetchFromGitHub {
         owner = "desktop-app";
         repo = "tmath";
-        rev = "07d318749f99f6fb876d94191fb816595eb32eb3";
-        hash = "sha256-Ce1x3Xhawp0h5wSi3GDwrxDMD7jMCIXygvD5XwFSOKs=";
+        rev = "7ef4346cdf0fb7b07356a24e6cbf0531f67f726b";
+        hash = "sha256-39tec6GgC/xjpT+T74RPZD9nTewO2zlJSYvica1yzEE=";
     };
 
     cargoHash = "sha256-8+DWTIpvEOOSc84Bue2Mk2uG1uQYaJGethGobQoeDLY=";

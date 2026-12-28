@@ -48,21 +48,21 @@ in
     # - https://github.com/void-linux/void-packages/blob/master/srcpkgs/telegram-desktop/template
     stdenv.mkDerivation (finalAttrs: {
         pname = "telegram-desktop-unwrapped";
-        version = "7.5.3";
+        version = "7.5.4";
 
         src = fetchFromGitHub {
             owner = "telegramdesktop";
             repo = "tdesktop";
             rev = "v${finalAttrs.version}";
             fetchSubmodules = true;
-            hash = "sha256-/Kc6dHcjPkqWPBQZXca78bcSANC2BXY+Jcw3/pM4H9M=";
+            hash = "sha256-vOXTihFfhmasCY24KZi+3meZ2Y278gE2X8MeW0LdU/I=";
         };
 
         cargoRoot = "Telegram/ThirdParty/twidget/rust";
 
         cargoDeps = rustPlatform.fetchCargoVendor {
             inherit (finalAttrs) pname version src cargoRoot;
-            hash = "sha256-NAjFvRuwebJ3sWVNhnEfyzBa3i8MTFG3lHJ7f3Keqb4=";
+            hash = "sha256-LTUfEx0W4Zse7n8Yuvo6M8xz1qaw138JEifl5MsBbfI=";
         };
 
         nativeBuildInputs = [
