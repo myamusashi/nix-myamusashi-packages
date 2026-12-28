@@ -36,7 +36,7 @@
 in
     rustPlatform.buildRustPackage (finalAttrs: {
         pname = "wordcraft";
-        version = "unstable-485b2c25";
+        version = "unstable-3930d1e6";
 
         __structuredAttrs = true;
         strictDeps = true;
@@ -51,14 +51,14 @@ in
         src = fetchFromGitHub {
             owner = "storytold";
             repo = "wordcraft";
-            rev = "485b2c255c14b9c9b96f7e93fe6e1ee1d2d1fede";
-            hash = "sha256-6bhLNOzdlvE4wwmNh2lcsLe8xGUGA7uO0pNkz1ks42Q=";
+            rev = "3930d1e6f1eca68819695dd225d43c4ca0687220";
+            hash = "sha256-i6+K8xVN2TaM3UT0TZgnWHdy435yoZO5b+pe6rN1y8M=";
         };
 
         doCheck = false;
         doInstallCheck = false;
 
-        cargoHash = "sha256-UcG6Wu7aV98bYrv/YmR6debcNGaWdyO/EtL52+dMmwc=";
+        cargoHash = "sha256-BIB3D0SLJK3KDnTvRu43cX2X9NNvU8v6g0pOdOqNgqA=";
 
         postPatch = ''
             while IFS= read -r crateName; do
