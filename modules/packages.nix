@@ -14,6 +14,7 @@
         directory,
         exclude ? [
             "ladybird"
+            "telegram"
         ],
     }: let
         entries = builtins.readDir directory;
